@@ -50,7 +50,50 @@ def _wait_for_podman_ready(timeout: float = 30.0) -> bool:
     return False
 
 
-def _ensure_podman() -> None:
+# Podman's own default (2 GB) OOM-kills sessions: one Claude is ~400 MB
+# and tests or the semble index add more, all sharing the VM.
+_DEFAULT_MACHINE_MB = 8192
+_WARN_BELOW_MB = 4096
+
+
+def _parse_memory(value: str) -> int:
+    """MiB from `8192`, `8192m` or `8g`."""
+    m = re.fullmatch(r"(\d+)([mg]?)", value.strip().lower())
+    if not m or int(m[1]) <= 0:
+        raise argparse.ArgumentTypeError(
+            f"invalid memory size {value!r} (use e.g. 8192, 8192m, 8g)"
+        )
+    return int(m[1]) * (1024 if m[2] == "g" else 1)
+
+
+def _machine_memory_mb(name: str) -> Optional[int]:
+    r = subprocess.run(
+        ["podman", "machine", "inspect", name],
+        capture_output=True, text=True,
+    )
+    try:
+        return int(json.loads(r.stdout)[0]["Resources"]["Memory"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def _warn_low_memory(name: str, wanted_mb: Optional[int]) -> None:
+    have = _machine_memory_mb(name)
+    need = wanted_mb or _WARN_BELOW_MB
+    if have is None or have >= need:
+        return
+    print(
+        f"warning: Podman machine '{name}' has {have} MB; sessions "
+        f"share it and get OOM-killed (exit 137) when it runs out. "
+        f"To resize (stops running containers):\n"
+        f"  podman machine stop && podman machine set --memory "
+        f"{max(need, _DEFAULT_MACHINE_MB)} && podman machine start",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _ensure_podman(memory_mb: Optional[int] = None) -> None:
     try:
         r = subprocess.run(
             ["podman", "info"], capture_output=True, timeout=10
@@ -59,8 +102,7 @@ def _ensure_podman() -> None:
         sys.exit("error: podman not found — install Podman 4.1+")
     except subprocess.TimeoutExpired:
         r = types.SimpleNamespace(returncode=1)
-    if r.returncode == 0:
-        return
+    ok = r.returncode == 0
 
     r = subprocess.run(
         ["podman", "machine", "list", "--format", "json"],
@@ -73,8 +115,13 @@ def _ensure_podman() -> None:
     )
 
     if not machines:
-        print("Initializing Podman machine...", flush=True)
-        subprocess.run(["podman", "machine", "init"], check=True)
+        if ok:  # Linux: no machine, containers run on the host
+            return
+        mb = memory_mb or _DEFAULT_MACHINE_MB
+        print(f"Initializing Podman machine ({mb} MB)...", flush=True)
+        subprocess.run(
+            ["podman", "machine", "init", "--memory", str(mb)], check=True
+        )
         subprocess.run(["podman", "machine", "start"], check=True)
     else:
         # "Default" marks the machine `podman machine start` (no name)
@@ -83,9 +130,12 @@ def _ensure_podman() -> None:
         default = next(
             (m for m in machines if m.get("Default")), machines[0]
         )
+        name = default.get("Name", "podman-machine-default")
+        # `podman machine list` may suffix the default with "*".
+        name = name.rstrip("*")
+        _warn_low_memory(name, memory_mb)
         if default.get("Running", False):
             return
-        name = default.get("Name", "podman-machine-default")
         print(f"Starting Podman machine '{name}'...", flush=True)
         subprocess.run(["podman", "machine", "start", name], check=True)
 
@@ -601,13 +651,23 @@ def main():
             "project root"
         ),
     )
+    parser.add_argument(
+        "--memory",
+        type=_parse_memory,
+        metavar="SIZE",
+        help=(
+            "Memory for the Podman machine when it is created "
+            f"(e.g. 8g; default {_DEFAULT_MACHINE_MB // 1024}g). An "
+            "existing machine is not resized; a warning shows how"
+        ),
+    )
     args = parser.parse_args()
 
     project_dir = Path(args.project_dir).resolve()
     if not project_dir.is_dir():
         sys.exit(f"error: {project_dir} is not a directory")
 
-    _ensure_podman()
+    _ensure_podman(args.memory)
 
     image_type = args.type
     image = _image_name(image_type)
