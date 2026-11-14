@@ -93,6 +93,26 @@ def _warn_low_memory(name: str, wanted_mb: Optional[int]) -> None:
     )
 
 
+# Firmware updater and disk automounter: useless in a headless VM that
+# only runs containers (about 95 MB resident).
+_MACHINE_UNITS = ["fwupd.service", "udisks2.service"]
+
+
+def _trim_machine() -> None:
+    r = subprocess.run(
+        ["podman", "machine", "ssh", "sudo", "systemctl", "mask", "--now",
+         *_MACHINE_UNITS],
+        capture_output=True, text=True,
+    )
+    if r.returncode:
+        # Only saves memory, so never fatal.
+        print(
+            "warning: could not disable unused machine services: "
+            f"{(r.stderr or r.stdout).strip()}",
+            file=sys.stderr,
+        )
+
+
 def _ensure_podman(memory_mb: Optional[int] = None) -> None:
     try:
         r = subprocess.run(
@@ -123,6 +143,7 @@ def _ensure_podman(memory_mb: Optional[int] = None) -> None:
             ["podman", "machine", "init", "--memory", str(mb)], check=True
         )
         subprocess.run(["podman", "machine", "start"], check=True)
+        _trim_machine()
     else:
         # "Default" marks the machine `podman machine start` (no name)
         # would target; fall back to the first entry if none is
