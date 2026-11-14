@@ -52,12 +52,17 @@ sandbox venv with pip, or `node_modules`.
 
 ## Code search
 
-The `semble` MCP server (`search`, `find_related`) is baked into the
-image. For "where/how is X done" questions across the repo, call
-`search` with `repo` set to `/project` before grepping or reading many
-files; use `rg` for exact strings. The index lives in
-`/project/.claude-index/` (gitignored) and refreshes itself when files
-change.
+The `semble` CLI is baked into the image; run it as a one-shot
+command (there is no MCP server, so nothing stays resident). For
+"where/how is X done" questions, run it from the project or worktree
+root before grepping or reading many files:
+
+    semble search "<query>" --format text -k 5
+    semble find-related <file> <line> --format text
+
+Use `rg` for exact strings. The index lives in `/project/.claude-index/`
+(gitignored) and refreshes itself when files change; `semble clear`
+forces a rebuild.
 
 # Host rules (what you write for the user's machine)
 

@@ -64,10 +64,13 @@ by the official script, running as the `claude` user. Other types
 
 ## Code search (`semble`)
 
-Semble (local MCP server, tree-sitter chunks, static embeddings, BM25 +
-vector) is installed in the base image with its model, using uv-managed
-Python 3.13 (tree-sitter has no wheels for the newest Python). It is
-registered as a stdio server in the session's Claude config. The index
+Semble (tree-sitter chunks, static embeddings, BM25 + vector) is
+installed in the base image with its model, using uv-managed Python
+3.13 (tree-sitter has no wheels for the newest Python). Claude runs its
+CLI one-shot (`semble search`, `semble find-related`) per the sandbox
+rules; no MCP server is registered, since a resident server cost about
+150 MB per session. A search takes about 0.6 s and frees its memory on
+exit. The index
 is written to `/project/.claude-index/linux-<arch>/`, which is
 gitignored and keyed by architecture so a project shared between
 differently-built containers never mixes indexes. The host never runs

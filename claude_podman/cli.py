@@ -265,9 +265,7 @@ def _claude_config(
             "/project": {"hasTrustDialogAccepted": True},
             workdir: {"hasTrustDialogAccepted": True},
         },
-        "mcpServers": {
-            "semble": {"type": "stdio", "command": "semble", "args": []},
-        },
+        "mcpServers": {},
     }
     if mcp:
         port, token = mcp
