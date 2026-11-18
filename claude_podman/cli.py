@@ -305,7 +305,7 @@ _AGENT_TEST_HOOK = {
 }
 
 
-def _settings() -> str:
+def _settings(test_hook: bool = False) -> str:
     settings = {
         "theme": "dark",
         "skipDangerousModePermissionPrompt": True,
@@ -327,15 +327,16 @@ def _settings() -> str:
         "remoteControlAtStartup": False,
         "crossSessionInbound": "accept",
         "attribution": {"commit": "", "pr": ""},
-        "hooks": {
+    }
+    if test_hook:
+        settings["hooks"] = {
             "SessionStart": [{"hooks": [_AGENT_TEST_HOOK]}],
             "Stop": [{"hooks": [{**_AGENT_TEST_HOOK, "timeout": 900}]}],
             # Every subagent is held to the tests.
             "SubagentStart": [{"hooks": [_AGENT_TEST_HOOK]}],
             "SubagentStop": [
                 {"hooks": [{**_AGENT_TEST_HOOK, "timeout": 900}]}],
-        },
-    }
+        }
     return json.dumps(settings, indent=2)
 
 
@@ -521,6 +522,7 @@ def _run(
     image: str,
     use_mcp: bool,
     worktree: Optional[str] = None,
+    test_hook: bool = False,
 ) -> None:
     workdir = "/project"
     if worktree:
@@ -559,7 +561,7 @@ def _run(
     try:
         files: _Files = {
             ".claude.json": _text(_claude_config(mcp, workdir)),
-            ".claude/settings.json": _text(_settings()),
+            ".claude/settings.json": _text(_settings(test_hook)),
             ".claude/CLAUDE.md": _text(_SANDBOX_RULES.read_text()),
             ".claude/statusline.sh": _file(_STATUSLINE),
             ".claude/project-name": _text(project_dir.name),
@@ -671,6 +673,15 @@ def main():
         ),
     )
     parser.add_argument(
+        "--test-hook",
+        action="store_true",
+        help=(
+            "Install the Stop hook that runs `agent-test --full` and "
+            "blocks the agent from finishing while tests fail "
+            "(disabled by default)"
+        ),
+    )
+    parser.add_argument(
         "--memory",
         type=_parse_memory,
         metavar="SIZE",
@@ -709,4 +720,5 @@ def main():
     if not _TOKEN_FILE.exists():
         _login(image)
 
-    _run(project_dir, image, args.mcp_podman, args.worktree)
+    _run(project_dir, image, args.mcp_podman, args.worktree,
+         args.test_hook)

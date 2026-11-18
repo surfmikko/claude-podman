@@ -126,10 +126,10 @@ test`, `pytest` or `unittest` directly. It picks the first matching
 harness (`make agent-test` / `make test`, then Python's
 `pytest -svvv --sw tests`, which stops at the first failure and resumes
 there next time), provisions the venv, runs the tests with a 5 minute
-limit, and logs to `.claude-data/var/log/`. A Stop hook runs
-`agent-test --full` (every test) when you finish after changing files;
-if it fails you are sent back to fix it, so you need not run the full
-suite yourself before finishing; run `agent-test` only to iterate on a
+limit, and logs to `.claude-data/var/log/`. If a Stop hook is
+installed (it is optional), it runs `agent-test --full` (every test) when
+you finish after changing files; if it fails you are sent back to fix it,
+so you need not run the full suite yourself before finishing; run `agent-test` only to iterate on a
 failure or verify a change. (A per-edit hook would run tests against
 half-finished work, so the gate is at finish.) Exit 0 passed, 1
 failed, 2 nothing to run or provisioning failed. A test that exceeds

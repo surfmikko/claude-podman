@@ -4,8 +4,8 @@ root. Never run `pytest`, `make test` or `unittest` directly.
 `agent-test` uses the first matching harness (`make agent-test` /
 `make test`, then Python's `pytest -svvv --sw tests`), sets up its venv,
 and runs it under a 5 minute limit. The Python harness stops at the
-first failure and resumes there next time; `--full` runs every test; a Stop hook
-does that when the agent finishes. Other $ARGUMENTS reach the Python harness
+first failure and resumes there next time; `--full` runs every test; an optional Stop
+hook does that when the agent finishes. Other $ARGUMENTS reach the Python harness
 only.
 
 Exit codes: 0 passed, 1 failed (the failing command's output and the

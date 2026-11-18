@@ -52,9 +52,10 @@ Tests run without the lock.
 ## Stop hook
 
 `/opt/agent-test/agent-test-hook` is registered in the sandbox's
-`settings.json` (`claude_podman/cli.py`) for the `SessionStart`, `Stop`,
-`SubagentStart` and `SubagentStop` hook events. It controls when the
-agent may finish, not the agent:
+`settings.json` (`claude_podman/cli.py`) only when
+`claude-podman --test-hook` is given; by default no hook is installed.
+It covers the `SessionStart`, `Stop`, `SubagentStart` and `SubagentStop`
+hook events. It controls when the agent may finish, not the agent:
 
 - `SessionStart` records a hash of the working tree (tracked changes plus
   untracked files, minus `IGNORED_GLOBS` in the hook (docs,

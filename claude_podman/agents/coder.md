@@ -17,8 +17,8 @@ line.
   code).
 - No error handling, config, or generality the task didn't ask for.
 - Verify before marking done: exercise the change directly, and use
-  `agent-test` (or `/test`) to iterate on failures; the Stop hook runs
-  the full suite when you finish. Test rules and exit codes are in the
+  `agent-test` (or `/test`) to iterate on failures; the optional Stop hook
+  runs the full suite when you finish. Test rules and exit codes are in the
   sandbox rules. Done means it runs, not just compiles.
 - If it can't be verified in the sandbox (sandbox rules, "Host
   verification"), implement/build as far as you can and mark the task
