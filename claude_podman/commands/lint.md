@@ -3,8 +3,9 @@ files and run the appropriate tools.
 
 Detection order:
 - `pyproject.toml` or `setup.py` present → Python project
-  - Run `ruff check .` if ruff is available
-  - Run `flake8 .` if ruff is not available but flake8 is
+  - Run `agent-lint --full` (whole tree); report its exit code (0 passed,
+    1 findings, 2 tooling failure such as provisioning, crash, timeout or
+    bad output: report, do not retry; nothing to lint is 0) and the log path it prints
   - Run `mypy .` if mypy is available and a `mypy.ini`, `[mypy]` section
     in `pyproject.toml`, or `py.typed` marker exists
 - `package.json` present → Node project

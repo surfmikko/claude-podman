@@ -9,13 +9,15 @@ Stage 1 — Format check (read-only, do not modify files):
 - Node: `npx prettier --check .`
 
 Stage 2 — Lint:
-- Python: `ruff check .` (or `flake8 .`), `mypy .` if configured
+- Python: `agent-lint --full` (report its exit code and log path on every
+  outcome; exit 2 is a tooling failure: report not run, do not retry), `mypy .` if configured
 - Node: `npx eslint .`, `npx tsc --noEmit` if typescript present
 
 Stage 3 — Tests:
-- Run `agent-test` (never `pytest`/`npm test` directly). On exit 2,
+- Run `agent-test --full` (never `pytest`/`npm test` directly). On exit 2,
   report the stage as not run and stop retrying. Exit 1 includes tests
-  that timed out: report them as failures, and do not refactor tests
+  that timed out and `UNCOVERED CHANGED LINES` (report them with the
+  `coverage:` line; fix with tests, never exclusions): report them as failures, and do not refactor tests
   to fix them.
 
 If a tool is missing, install it per the sandbox rules (pip into the
@@ -39,5 +41,6 @@ Overall  PASS / FAIL
 
 If any stage failed, list the individual failures below the summary table,
 grouped by stage, compact (one line per issue where possible).
-Write the full summary to `.claude-data/var/report/ci-<timestamp>.md` so agents can reference
-the current project health.
+Write the full summary to
+`.claude-data/var/report/ci-<topic>-<YYYYmmdd-HHMM>.md` (topic: the
+project or branch) so agents can reference the current project health.

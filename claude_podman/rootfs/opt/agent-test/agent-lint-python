@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""agent-lint tool for Python: agent-lint-python [--full] FILE...
+Run from the repo root.
+
+Prints one JSON finding per line {path, line, tool, code, message} and
+exits 0 even with findings; exit 2 when the tooling fails. Fixed
+settings: no project config and no suppression comments are passed to
+the tools. Raw tool output goes to $AGENT_LINT_LOG, tool stderr next to
+it in <log>.err.
+
+Known exceptions: pylint pragmas (# pylint: disable) and vulture's
+`# noqa` still suppress; neither tool has a flag to turn that off.
+"""
+import ast
+import csv
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in rootfs/ (and the image)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_common  # noqa: E402
+
+CTX = agent_common.Context(
+    "lint", Path.cwd(), int(os.environ.get("AGENT_TEST_TIMEOUT", 300)))
+ROOT, VENV = CTX.root, CTX.venv
+CTX.say = lambda text: print(text, file=sys.stderr)  # stdout is JSON only
+FILES = [a for a in sys.argv[1:] if a not in ("--full", "--")]  # same both
+CHUNK_BYTES = 100_000  # arguments per tool call, well below ARG_MAX
+LOCATION = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:\d+:?)? ?(?P<msg>.*)$")
+VULTURE = re.compile(r"^(?P<path>.+?):(?P<line>\d+): (?P<msg>.+) "
+                     r"\((?P<conf>\d+)% confidence\)")
+UNUSED = re.compile(r"^unused (?P<kind>.+?) '(?P<name>.*)'$")
+
+INSTALLER = (Path(__file__).resolve().parent.parent / "installer"
+             / "agent-lint-python")
+PYTHON = str(VENV / "bin" / "python")
+
+
+def provision():
+    def build():
+        CTX.run([str(INSTALLER)], fail=2)
+
+    CTX.provision_once([Path(__file__), INSTALLER], build,
+                       stamp=".lint-provisioned")
+
+
+def tool_env():
+    """Tools run from the root with the root (and src/) importable."""
+    paths = [str(ROOT)]
+    if (ROOT / "src").is_dir():
+        paths.append(str(ROOT / "src"))
+    CTX.use_venv()
+    CTX.env["PYTHONPATH"] = ":".join(
+        [*paths, *filter(None, [CTX.env.get("PYTHONPATH")])])
+
+
+def chunks(files):
+    chunk, size = [], 0
+    for name in files:
+        if chunk and size + len(name.encode()) + 1 > CHUNK_BYTES:
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(name)
+        size += len(name.encode()) + 1
+    if chunk:
+        yield chunk
+
+
+def dotted(names):
+    return ["./" + n if n.startswith("-") else n for n in names]
+
+
+def stderr_log():
+    return CTX.log.with_name(CTX.log.name + ".err")
+
+
+def run_tool(cmd, files, ok=(0,)):
+    """Run `cmd` over `files` in chunks; (exit code, output lines) per call.
+
+    A name starting with "-" is passed as ./name, so it is not an option.
+    """
+    for chunk in chunks(files):
+        code = CTX.run([*cmd, *dotted(chunk)], fail=2, ok=ok,
+                       stderr_log=stderr_log())
+        text = CTX.log.read_bytes()[CTX.last:].decode(errors="replace")
+        yield code, text.splitlines()
+
+
+def finding(path, line, tool, code, message):
+    print(json.dumps({"path": path, "line": int(line), "tool": tool,
+                      "code": code, "message": message}))
+
+
+def python_version():
+    """(major, minor) of the venv Python, the grammar to parse with."""
+    CTX.run([PYTHON, "-c",
+             "import sys; print('%d.%d' % sys.version_info[:2])"],
+            fail=2, ok=range(256))  # only a hint; pyflakes reports breakage
+    lines = CTX.last_output(1)
+    try:
+        major, minor = map(int, lines[-1].split("."))
+    except (IndexError, ValueError):
+        return None
+    return min((major, minor), sys.version_info[:2])
+
+
+def check_ast():
+    """Report syntax errors; return the files that parse."""
+    version = python_version() if FILES else None
+    good = []
+    for name in FILES:
+        try:
+            ast.parse((ROOT / name).read_bytes(), name,
+                      feature_version=version)
+            good.append(name)
+        except SyntaxError as error:
+            finding(name, error.lineno or 1, "ast", "syntax-error",
+                    error.msg)
+        except ValueError as error:  # e.g. null bytes
+            finding(name, 1, "ast", "syntax-error", str(error))
+    return good
+
+
+def check_pyflakes(files):
+    for code, lines in run_tool([PYTHON, "-m", "pyflakes"], files,
+                                ok=(0, 1)):
+        matches = [m for m in map(LOCATION.match, lines) if m]
+        if code == 1 and not matches:  # findings exit 1; a crash has none
+            CTX.die(2, "pyflakes failed without findings")
+        for match in matches:
+            finding(match["path"].removeprefix("./"), match["line"],
+                    "pyflakes", "", match["msg"])
+
+
+def json_output(lines, tool, empty):
+    text = "\n".join(lines).strip()
+    if not text:  # a tool with nothing to say prints nothing
+        return empty
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        CTX.die(2, f"{tool} printed output that is not JSON")
+
+
+def complexity(blocks, path):
+    for block in blocks:
+        if block["type"] != "class" and block["complexity"] > 10:
+            finding(path, block["lineno"], "radon", "complexity",
+                    f"{block['name']} has complexity {block['complexity']}")
+        complexity([*block.get("methods", []), *block.get("closures", [])],
+                   path)
+
+
+def check_radon(files):
+    for _, lines in run_tool([PYTHON, "-m", "radon", "cc", "-j"], files):
+        for path, blocks in json_output(lines, "radon", {}).items():
+            if isinstance(blocks, dict):  # {"error": ...}
+                CTX.die(2, f"radon failed on {path}: {blocks.get('error')}")
+            complexity(blocks, path)
+
+
+def check_bandit(files):
+    cmd = [PYTHON, "-m", "bandit", "-q", "-f", "json", "--ignore-nosec",
+           "-s", "B101"]
+    for _, lines in run_tool(cmd, files, ok=(0, 1)):
+        for item in json_output(lines, "bandit", {"results": []})["results"]:
+            if (item["issue_severity"] in ("MEDIUM", "HIGH")
+                    and item["test_id"] != "B101"):  # pytest asserts
+                finding(item["filename"].removeprefix("./"),
+                        item["line_number"], "bandit", item["test_id"],
+                        item["issue_text"])
+
+
+def check_pylint(files, rcfile):
+    cmd = [PYTHON, "-m", "pylint", f"--rcfile={rcfile}",
+           "--output-format=json", "--enable=all", "--max-line-length=80",
+           "--disable=E0401,E0402,E0611"]
+    for _, lines in run_tool(cmd, files, ok=range(32)):
+        for item in json_output(lines, "pylint", []):
+            finding(item["path"].removeprefix("./"), item["line"], "pylint",
+                    item["message-id"], item["message"])
+
+
+def check_vulture(files, config):
+    cmd = [PYTHON, "-m", "vulture", "--min-confidence", "60",
+           "--config", str(config), *dotted(files)]
+    CTX.run(cmd, fail=2, ok=(0, 3), stderr_log=stderr_log())
+    text = CTX.log.read_bytes()[CTX.last:].decode(errors="replace")
+    for line in text.splitlines():
+        match = VULTURE.match(line)
+        if not match:
+            continue
+        msg = match["msg"]
+        unused = UNUSED.match(msg)
+        code = msg.split()[0]  # unreachable, unsatisfiable
+        if unused:
+            code = "unused-" + unused["kind"].replace(" ", "-")
+            if match["conf"] == "60" and not unused["name"].startswith("_"):
+                continue
+        finding(match["path"].removeprefix("./"), match["line"], "vulture",
+                code, msg)
+
+
+def check_cqa(files):
+    """One unchunked run over a copy of `files`; each csv row is a finding."""
+    cache = CTX.data / "var" / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="cqa-", dir=cache))
+    out = work.with_suffix(".csv")
+    try:
+        for name in files:
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, work / name)
+        CTX.run([str(VENV / "bin" / "analyze_code_quality"), str(work),
+                 "--output", str(out)], fail=2, stderr_log=stderr_log())
+        if not out.is_file():
+            CTX.die(2, "analyze_code_quality wrote no csv")
+        with out.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            if "Name" not in (reader.fieldnames or []):
+                CTX.die(2, "analyze_code_quality csv has no header")
+            rows = list(reader)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        out.unlink(missing_ok=True)
+        work.with_suffix(".txt").unlink(missing_ok=True)
+    for item in rows:
+        path = (item["File"] or "").removeprefix("./")
+        if path in files:
+            line = item["Line Number"] or ""
+            finding(path, int(line) if line.isdigit() else 0, "code-quality-analyzer",
+                    item["Name"], item["Description"])
+
+
+agent_common.check_repo_root(CTX)
+CTX.setup()
+if os.environ.get("AGENT_LINT_LOG"):  # the dispatcher's log, not our own
+    CTX.log = Path(os.environ["AGENT_LINT_LOG"])
+provision()
+tool_env()
+good = check_ast()
+check_pyflakes(good)
+with tempfile.TemporaryDirectory() as tmp:
+    (Path(tmp) / "pylintrc").touch()  # empty: the project's is not read
+    (Path(tmp) / "vulture.toml").touch()
+    radon_cfg = CTX.data / "opt" / "radon.cfg"  # empty: no project config
+    radon_cfg.touch()
+    CTX.env["RADON_CFG"] = str(radon_cfg)
+    check_radon(good)
+    check_bandit(good)
+    check_pylint(good, Path(tmp) / "pylintrc")
+    if "--full" in sys.argv and good:
+        check_vulture(good, Path(tmp) / "vulture.toml")
+        check_cqa(good)

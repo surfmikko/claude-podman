@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""agent-lint: lint the uncommitted changes (--full: the whole tree).
+
+Dispatcher: picks the files, runs the per-language linter next to this
+script and prints a short verdict. See doc/agent-lint.md.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import agent_common as common
+
+LINTERS = {".py": "agent-lint-python"}  # extension -> linter script
+FIELDS = ("path", "line", "tool", "code", "message")
+
+
+def changed_paths(root):
+    """Paths changed against HEAD (renames under the new name), untracked
+    files too. A pure rename or a deletion is not a change."""
+    try:
+        common.git(root, "rev-parse", "--verify", "-q", "HEAD")
+    except RuntimeError:  # no commits: every tree file is new
+        return set(common.tree_files(root))
+    parts = common.git(root, "diff", "HEAD", "-M", "--name-status",
+                       "-z").split("\0")
+    changed, i = set(), 0
+    while i + 1 < len(parts):
+        status = parts[i]
+        if status[0] in "RC":
+            if status[1:] != "100":
+                changed.add(parts[i + 2])
+            i += 3
+        else:
+            if status[0] != "D":
+                changed.add(parts[i + 1])
+            i += 2
+    changed.update(common.git(root, "ls-files", "-z", "--others",
+                              "--exclude-standard").split("\0"))
+    return changed
+
+
+def pick_files(root, full):
+    """Tree files to lint (not under repos/), or the reason there are none."""
+    tree = [p for p in common.tree_files(root) if p.split("/")[0] != "repos"]
+    if full:
+        return tree, "no files with a linter"
+    changed = changed_paths(root)
+    files = [p for p in tree if p in changed]
+    if not files:
+        return [], "no uncommitted changes"
+    return files, "no changed files with a linter"
+
+
+def run_linter(ctx, script, files, full):
+    """The findings (dicts) of one linter; exit 2 if it fails."""
+    cmd = [str(Path(__file__).resolve().parent / script),
+           *(["--full"] if full else []), *files]
+    ctx.env["AGENT_LINT_LOG"] = str(ctx.log)
+    with ctx.log.open("a") as log:
+        log.write(f"\n$ {common.describe(cmd)}\n")
+        log.flush()
+        ctx.last = log.tell()
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=ctx.root, env=ctx.env, stdout=subprocess.PIPE,
+                stderr=log, text=True, start_new_session=True)
+        except OSError as error:
+            ctx.die(2, f"{script} did not run: {error}",
+                    verdict="TOOLING FAILED")
+        try:
+            stdout, _ = proc.communicate(timeout=ctx.timeout)
+        except subprocess.TimeoutExpired:
+            try:  # grandchildren hold the pipe, so kill the whole group
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            ctx.die(2, f"{script} timed out after {ctx.timeout}s",
+                    verdict="TOOLING FAILED")
+        log.write(stdout)
+    if proc.returncode != 0:
+        ctx.die(2, f"{script} exited {proc.returncode}",
+                verdict="TOOLING FAILED")
+    findings = []
+    for line in stdout.splitlines():
+        try:
+            finding = json.loads(line)
+            if not all(key in finding for key in FIELDS):
+                raise ValueError("missing field")
+        except (ValueError, TypeError):
+            ctx.die(2, f"{script} printed output that is not a finding: "
+                       f"{line}", verdict="TOOLING FAILED")
+        findings.append(finding)
+    return findings
+
+
+def lint(ctx, full):
+    files, why_none = pick_files(ctx.root, full)
+    groups = {}
+    for path in files:
+        script = LINTERS.get(Path(path).suffix)
+        if script:
+            groups.setdefault(script, []).append(path)
+    if not groups:
+        ctx.die(0, why_none, verdict="NOTHING TO LINT")
+    findings = []
+    for script, paths in groups.items():
+        findings += run_linter(ctx, script, paths, full)
+    lines = [f"{f['path']}:{f['line']}: {f['tool']} {f['code']} {f['message']}"
+             for f in findings]
+    if lines:
+        with ctx.log.open("a") as log:
+            log.write("\n".join(lines) + "\n")
+    mode = "full" if full else "fast"
+    ctx.say(f"agent-lint: {'BLOCKED' if findings else 'CLEAN'} ({mode})")
+    if lines:
+        ctx.say("\n".join(lines[:common.MAX_LINES]))
+    if len(lines) > common.MAX_LINES:
+        ctx.say(f"... {len(lines) - common.MAX_LINES} more findings in the log")
+    ctx.say(f"log: {ctx.log.relative_to(ctx.root)}")
+    return 1 if findings else 0
+
+
+def main(args):
+    # a linter runs several tools, each with up to AGENT_TEST_TIMEOUT
+    limit = int(os.environ.get("AGENT_TEST_TIMEOUT", 300))
+    ctx = common.Context("lint", Path.cwd(), timeout=3 * limit)
+    if args not in ([], ["--full"]):
+        ctx.die(2, f"unknown arguments: {' '.join(args)} "
+                   "(use no argument or --full)", verdict="USAGE")
+    try:
+        common.check_repo_root(ctx)
+        ctx.setup()
+        return lint(ctx, args == ["--full"])
+    except Exception as error:  # a crash is exit 2, never 1
+        ctx.die(2, str(error), verdict="TOOLING FAILED")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
