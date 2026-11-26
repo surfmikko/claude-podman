@@ -2,23 +2,34 @@
 
 Run Claude Code in a sandboxed Podman container with read-write access
 to the project directory and nothing else. There is no `claude` on the
-host; it only runs inside the container. Lifecycle, auth, session
-directory, image files and the MCP server are described in
-`doc/architecture.md`; read it before changing those areas.
+host; it only runs inside the container.
 
-## Python conventions
+# Rules
 
-- Python 3.9+ for the host CLI; `mcp_podman` needs 3.10+.
-- Flat layout: package dirs at repo root, no `src/` wrapper.
-- Host virtualenv at `venv/`; on the host use `venv/bin/python` and
-  `venv/bin/pip`. In the container use `.claude-data/opt/venv` (created by
-  `agent-test`) instead.
-- 80-character line limit.
-- Do not run tests unless explicitly asked. When asked, run them only
-  through `agent-test` (see `doc/test-harness.md`).
+## Design
 
-## Images
+- KISS: simple, readable, straightforward code; no clever hacks.
+- Convention over configuration.
 
-- Adding `claude_podman/images/<type>.Containerfile` adds an image type.
-- For other project images prefer `debian:bookworm-slim` or an official
-  service image; avoid Alpine (musl libc compatibility risk).
+## Versioning
+
+- Semantic versioning (`MAJOR.MINOR.PATCH`): breaking CLI or behavior
+  change bumps MAJOR (MINOR while 0.x), new feature or option MINOR,
+  fix PATCH.
+- The version lives only in `claude_podman/__version__.py`
+  (`pyproject.toml` reads it). Bump it in the commit that makes the
+  change; the user tags and releases.
+
+# Docs (read the relevant one before working)
+
+Read the relevant doc before working in its area.
+
+- `doc/architecture.md`: lifecycle, auth, session directory, image
+  files (`rootfs/`), images and image types, and the MCP server. Read
+  before changing those.
+- `doc/agent-test.md`: the `agent-test` harness: modes, exit codes,
+  overrides, coverage. Read before running or changing tests.
+- `doc/agent-lint.md`: the `agent-lint` tool and its rules.
+- `doc/worktrees.md`: `--worktree` sessions.
+- `issue/`: one file per piece of work in progress (`<name>.md`); work
+  from the next unchecked task.

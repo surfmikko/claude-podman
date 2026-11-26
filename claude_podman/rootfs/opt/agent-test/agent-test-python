@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""agent-test tool for Python projects: agent-test-python [--full]
+[pytest args...]. Run from the repo root.
+
+Stepwise (stops at the first failure, resumes there next time); --full
+runs every test under coverage and fails on uncovered changed
+lines. .claude-data/test/requirements*.txt replaces the whole
+dependency set. git+ssh requirements are rewritten to local clones.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in rootfs/ (and the image)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_common  # noqa: E402
+
+CTX = agent_common.Context(
+    "test", Path.cwd(), int(os.environ.get("AGENT_TEST_TIMEOUT", 300)))
+ROOT, DATA, VENV, OVERRIDE = CTX.root, CTX.data, CTX.venv, CTX.data / "test"
+FULL = "--full" in sys.argv
+ARGS = [a for a in sys.argv[1:] if a != "--full"]
+run, die, use_venv, say = CTX.run, CTX.die, CTX.use_venv, CTX.say
+TOOLING = "TOOLING FAILED"
+MAX_FILES = 30
+
+REQUIREMENT_NAMES = ("requirements.txt", "requirements_dev.txt")
+REQUIREMENTS = [f for f in map(OVERRIDE.joinpath, REQUIREMENT_NAMES)
+                if f.is_file()]
+PACKAGE = [ROOT / n for n in ("pyproject.toml", "setup.py", "setup.cfg")]
+if REQUIREMENTS:  # an override replaces the repo's dependency set
+    PACKAGE = []
+else:
+    REQUIREMENTS = [ROOT / n for n in REQUIREMENT_NAMES]
+
+
+def provision():
+    use_venv()
+    pip = [str(VENV / "bin" / "python"), "-m", "pip", "install"]
+    package = [f for f in PACKAGE if f.exists()]
+    requirements = [f for f in REQUIREMENTS if f.exists()]
+
+    installer = (Path(__file__).resolve().parent.parent / "installer"
+                 / "agent-test-python")
+
+    def build():
+        # Venv plus coverage and pytest-reportlog (--report-log=FILE: JSON).
+        run([str(installer)], fail=2)
+        run([*pip, "--upgrade", "pip", "setuptools"], fail=2)
+        if package:
+            run([*pip, "-e", ".[dev,test]"], fail=2)
+        elif requirements:
+            run([*pip, "--upgrade", *[a for f in requirements
+                                      for a in ("-r", str(f))]], fail=2)
+
+    # This script and the installer are inputs too, so a changed install list is applied.
+    CTX.provision_once(package + requirements + [Path(__file__), installer], build)
+
+
+def coverage():
+    """Run the tests under coverage; fail on uncovered changed lines.
+
+    The config and data live in a fresh .claude-data/var/coverage/<run>/
+    and nothing of the project's own coverage config is read.
+    """
+    try:
+        source = agent_common.measured_source(ROOT)
+    except RuntimeError as error:
+        die(2, str(error), verdict=TOOLING)
+    if not source:  # an empty `source` would measure every non-stdlib file
+        run(["pytest", "-svvv", "tests", *ARGS])
+        say("agent-test: PASSED (full)")
+        say("coverage: no measured source")
+        say(f"log: {CTX.log_name()}")
+        sys.exit(0)
+    run_dir = DATA / "var" / "coverage" / (
+        f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    run_dir.mkdir(parents=True)
+    rcfile, report = run_dir / "rcfile", run_dir / "coverage.json"
+    # exclude_lines is emptied: "# pragma: no cover" is not honored.
+    rcfile.write_text(
+        "[run]\nparallel = true\npatch = subprocess\nrelative_files = true\n"
+        "source =\n" + "".join(f"    {s}\n" for s in source)
+        + "[report]\nexclude_lines =\n")
+    CTX.env["COVERAGE_PROCESS_START"] = str(rcfile)
+    CTX.env["COVERAGE_FILE"] = str(run_dir / "data")
+    cov = [str(VENV / "bin" / "python"), "-m", "coverage"]
+    rc = f"--rcfile={rcfile}"
+    run([*cov, "run", rc, "-m", "pytest", "-svvv", "tests", *ARGS])
+    for step in (["combine", rc], ["json", rc, "-o", str(report)],
+                 ["report", rc, "-m"]):
+        run([*cov, *step], fail=2, verdict=TOOLING)
+    CTX.last = CTX.log.stat().st_size  # a git failure must not print the table
+    try:
+        changed = agent_common.changed_lines(ROOT)
+        tree = set(agent_common.tree_files(ROOT))
+    except RuntimeError as error:
+        die(2, str(error), verdict=TOOLING)
+    data = json.loads(report.read_text())
+    uncovered = {}
+    for path, info in data["files"].items():
+        if path in tree and path.split("/")[0] not in ("tests", "repos"):
+            lines = sorted(changed.get(path, set()) & set(info["missing_lines"]))
+            if lines:
+                uncovered[path] = ranges(lines)
+    total = f"coverage: {data['totals']['percent_covered_display']}% total (not gated)"
+    if not uncovered:
+        say("agent-test: PASSED (full)")
+        say(total)
+        say(f"log: {CTX.log_name()}")
+        sys.exit(0)
+    listing = [f"{path}: {text}" for path, text in sorted(uncovered.items())]
+    with CTX.log.open("a") as log:
+        log.write("\nUncovered changed lines:\n" + "\n".join(listing) + "\n")
+    say("agent-test: UNCOVERED CHANGED LINES (full)")
+    say(total)
+    say("\n".join(listing[:MAX_FILES]))
+    if len(listing) > MAX_FILES:
+        say(f"{len(listing) - MAX_FILES} more files (see the log)")
+    say("Write tests that execute these lines.")
+    say(f"log: {CTX.log_name()}")
+    sys.exit(1)
+
+
+def ranges(lines):
+    """[1, 2, 3, 5] -> "1-3, 5" """
+    out = []
+    for line in lines:
+        if out and line == out[-1][1] + 1:
+            out[-1][1] = line
+        else:
+            out.append([line, line])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def test():
+    if FULL:  # every test; also forget where the stepwise runs stopped
+        (ROOT / ".pytest_cache" / "v" / "cache" / "stepwise").unlink(
+            missing_ok=True)
+        coverage()
+    else:
+        run(["pytest", "-svvv", "--sw", "tests", *ARGS])
+
+
+agent_common.check_repo_root(CTX)
+CTX.setup()
+agent_common.localize_git_ssh(CTX)
+provision()
+test()
+agent_common.passed(CTX)

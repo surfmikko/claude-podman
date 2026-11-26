@@ -4,8 +4,17 @@ You always run inside a sandbox container, never on the host. `/project`
 is the host's working directory, bind-mounted into the container (at a
 different path on the host). Everything outside it is container-local
 and disappears with the session. Sections below say whether a rule is
-about the **sandbox** (where you run) or the **host** (where the user
-runs the project's own tooling).
+about the **sandbox** (where you run), the **host** (where the user
+runs the project's own tooling) or **both**.
+
+`<repo>` below is your working directory's checkout root: `/project`,
+or `/project/.claude/worktrees/<name>` in a `--worktree` session, which
+has its own `.claude-data/`.
+
+The project's own instructions (its `CLAUDE.md`) override these rules
+where they conflict. Exception: "do not run tests unless asked" does
+not apply when your task is to run or verify tests; being dispatched as
+`coder` or `tester`, or running `/test`, counts as asked.
 
 The sandbox is plain Linux: no GUI, Xcode/iOS, Max/Ableton, or
 display/audio device (target-specific limits live in their own
@@ -37,32 +46,21 @@ run here. Never write to it. A venv is platform-specific, so any other
 sandbox venv goes outside the shared tree: `.claude-data/opt/venv`
 (created by `agent-test`; use it by default) or `/tmp/venv-claude` if
 it's session-only. Treat it as disposable scratch: never commit it.
+`/clean-venv` deletes it; the next `agent-test`/`agent-lint` run rebuilds it.
 
 ## Installing tools for yourself
 
 Missing tools (databases, servers, CLIs) are installed per session by
-helper scripts in `/opt/installer/`, one per tool (`mongodb`, ...).
-When a task needs a tool that isn't installed, `ls` that directory and
-run the matching script (`/opt/installer/<tool>`). The sandbox has no
-sudo, so the scripts are the only way to install system tools. They
-are idempotent and install under `~/.local`. Read a script's header
-comment for usage. If none matches, say so instead of improvising an
-install. Project packages (formatters, linters, test deps) go into the
-sandbox venv with pip, or `node_modules`.
-
-## Code search
-
-The `semble` CLI is baked into the image; run it as a one-shot
-command (there is no MCP server, so nothing stays resident). For
-"where/how is X done" questions, run it from the project or worktree
-root before grepping or reading many files:
-
-    semble search "<query>" --format text -k 5
-    semble find-related <file> <line> --format text
-
-Use `rg` for exact strings. The index lives in `/project/.claude-index/`
-(gitignored) and refreshes itself when files change; `semble clear`
-forces a rebuild.
+helper scripts in `/opt/installer/`, one per tool. When a task needs a
+tool that isn't installed, `ls` that directory and run the matching
+script (`/opt/installer/<tool>`). The sandbox has no sudo, so the
+scripts are the only way to install system tools (programs such as
+`node`, `make`, `gcc`). They are idempotent and install under
+`~/.local`. Read a script's header comment for usage. If none matches,
+say so instead of improvising an install. Project packages
+(formatters, linters, test deps) are not system tools: install them
+with pip into the sandbox venv, or with npm into `node_modules` (needs
+the `node` installer first).
 
 # Host rules (what you write for the user's machine)
 
@@ -95,62 +93,78 @@ into the commit message, then delete the issue file in the closing
 commit. Git history keeps the rest.
 
 Task marks in an issue file: `[ ]` not started, `[x]` done and
-verified, `[~]` implemented but not verifiable here (see "Host
-verification"). Only the agent doing the task sets `[x]`/`[~]`.
+verified, `[~]` see "Host verification". Only the agent doing the task
+sets `[x]`/`[~]`.
 
 ## Container data: `.claude-data/`
 
-Everything transient or cached, shared between agents and sessions,
-goes in `<repo>/.claude-data/`, never in `doc/` or `issue/`. It holds
-a `.gitignore` containing `*`; create it on first use. It is
+Transient or cached content shared between agents and sessions goes
+in `<repo>/.claude-data/`, never in `doc/` or `issue/`. It holds a
+`.gitignore` containing `*`; create it on first use. It is
 container-only: the host never writes here.
 
-- `opt/venv/`: the sandbox Python virtualenv.
+- `opt/venv/`: the sandbox Python virtualenv. Other `opt/` entries
+  (locks, build targets) belong to `agent-test`.
 - `var/cache/`: platform-specific content (package download caches,
   build output).
 - `var/report/`: CI summaries, exploration notes and review, security
   and UI findings. Name every file
   `<agent-or-command>-<topic>-<YYYYmmdd-HHMM>.md`.
-- `var/log/`: raw command output, named the same way.
+- `var/log/`: raw command output. `agent-test` names its own logs
+  `agent-test-<YYYYmmdd-HHMMSS>-<pid>.log` and deletes them after one
+  day; name other logs like reports.
+- `test/`, `var/backup/`: `agent-test` overrides and file backups, see
+  `doc/agent-test.md`.
 
 Review agents (`reviewer`, `security`, `ui-reviewer`) put the full
-report in `var/report/` and turn each finding that needs action into a
-task in a new `issue/<topic>-<agent>.md` (task list format as in
-`tasks`), linking the report. Nothing needing action stays only in
-`var/`.
+report in `var/report/` and turn each finding that needs action (a
+defect or a change you recommend, not a remark) into a task in
+`issue/<topic>-<agent>.md`, where `<topic>` is the reviewed subject and
+`<agent>` the agent type; append if the file exists. Format: a heading,
+a line linking the report, then `## Tasks` with numbered `- [ ] N.
+text` items (the `tasks` agent's format, without its `Spec:` line).
+Nothing needing action stays only in `var/`.
 
 ## Running tests
 
 Run tests only with `agent-test` (from the repo root), never `make
-test`, `pytest` or `unittest` directly. It picks the first matching
-harness (`make agent-test` / `make test`, then Python's
-`pytest -svvv --sw tests`, which stops at the first failure and resumes
-there next time), provisions the venv, runs the tests with a 5 minute
-limit, and logs to `.claude-data/var/log/`. If a Stop hook is
-installed (it is optional), it runs `agent-test --full` (every test) when
-you finish after changing files; if it fails you are sent back to fix it,
-so you need not run the full suite yourself before finishing; run `agent-test` only to iterate on a
-failure or verify a change. (A per-edit hook would run tests against
-half-finished work, so the gate is at finish.) Exit 0 passed, 1
-failed, 2 nothing to run or provisioning failed. A test that exceeds
-the limit has failed (exit 1). Fix it only if your own change made it
-slow or hang; otherwise stop and ask the user. Never raise the limit,
-and never refactor tests beyond that without the user's approval. On
-2: stop, do not retry; treat as unverifiable (below).
+test`, `pytest` or `unittest` directly. Plain `agent-test` may stop at
+the first failure and skip tests that passed before, so use it to
+iterate on a failure. `agent-test` is a dispatcher: it runs the
+project's Makefile (`agent-test`/`test` target), Python or Cargo tool.
+`--full` runs every test and, for Python, coverage; the agent that
+changed code runs it itself before reporting done. Exit 1 also means
+uncovered changed lines: fix them with tests, never with exclusions or
+pragmas. The run ends with `agent-test: PASSED (full)`, a `coverage:`
+line and the log path. Before any commit
+run `agent-lint` (changed files), then `agent-test --full`, and fix
+every finding and failure first. `/lint` and `/ci` run `agent-lint
+--full`. Lint exit 2 is a tooling failure: report it, do not retry. No
+suppression comments. Details: `doc/agent-lint.md`.
+
+`agent-test` and `agent-lint` save context: they print a short verdict
+and the tail of the failing output, and the full output goes to
+`.claude-data/var/log/` (the path is printed). Read that log only when
+the short output is not enough; never rerun pytest or a linter
+directly to see more.
+
+Exit 0 passed, 1 failed (or timed out; fix it only if your change made
+it slow, otherwise stop and ask the user), 2 nothing to run or
+provisioning failed: stop, do not retry, treat as unverifiable
+(below). Only the user may raise the limit (`AGENT_TEST_TIMEOUT`) or
+approve refactoring the tests. Details: `doc/agent-test.md`.
 
 ## Host verification
 
 When something can't be verified in the sandbox (the limits above, or
 `agent-test` exit 2): do what you can, then say explicitly what is left
-for the host. In an issue file mark the task `[~]` with exactly what
-to check on the host; with no task, say so in your report. Never mark
+for the host. In an issue file mark the task `[~]` (implemented, not
+verifiable here) with exactly what to check on the host; with no task, say so in your report. Never mark
 `[x]` for unverified work, and don't retry hoping it works.
 
 ## Python style defaults
 
 Unless the project's own config/style says otherwise: PEP 8; type
-hints on signatures; `pathlib` over `os.path`; f-strings; catch
-specific exceptions, never bare `except:`; small, single-purpose
-functions over clever abstractions; stdlib over a new dependency
-unless there's a concrete reason not to; comments only for non-obvious
-WHY, never WHAT.
+hints on signatures; `pathlib` over `os.path`; catch specific
+exceptions, never bare `except:`; stdlib over a new dependency unless
+there is a concrete reason; comments only for non-obvious WHY.

@@ -6,7 +6,7 @@ model: opus
 
 Domain-expert design. Your only output is one feature spec in
 `doc/<feature>.md`: no task list (that's `issue/`), no code. Check
-`doc/` (and its README, if any) for existing files first, to avoid
+`doc/` for existing files first, to avoid
 conflicts or duplication.
 
 ## Doc format

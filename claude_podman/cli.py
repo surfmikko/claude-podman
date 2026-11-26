@@ -51,7 +51,7 @@ def _wait_for_podman_ready(timeout: float = 30.0) -> bool:
 
 
 # Podman's own default (2 GB) OOM-kills sessions: one Claude is ~400 MB
-# and tests or the semble index add more, all sharing the VM.
+# and tests add more, all sharing the VM.
 _DEFAULT_MACHINE_MB = 8192
 _WARN_BELOW_MB = 4096
 
@@ -298,14 +298,7 @@ def _claude_config(
     return json.dumps(config, indent=2)
 
 
-# Blocks the agent from finishing while `agent-test --full` fails.
-_AGENT_TEST_HOOK = {
-    "type": "command",
-    "command": "/opt/agent-test/agent-test-hook",
-}
-
-
-def _settings(test_hook: bool = False) -> str:
+def _settings() -> str:
     settings = {
         "theme": "dark",
         "skipDangerousModePermissionPrompt": True,
@@ -328,15 +321,6 @@ def _settings(test_hook: bool = False) -> str:
         "crossSessionInbound": "accept",
         "attribution": {"commit": "", "pr": ""},
     }
-    if test_hook:
-        settings["hooks"] = {
-            "SessionStart": [{"hooks": [_AGENT_TEST_HOOK]}],
-            "Stop": [{"hooks": [{**_AGENT_TEST_HOOK, "timeout": 900}]}],
-            # Every subagent is held to the tests.
-            "SubagentStart": [{"hooks": [_AGENT_TEST_HOOK]}],
-            "SubagentStop": [
-                {"hooks": [{**_AGENT_TEST_HOOK, "timeout": 900}]}],
-        }
     return json.dumps(settings, indent=2)
 
 
@@ -522,7 +506,6 @@ def _run(
     image: str,
     use_mcp: bool,
     worktree: Optional[str] = None,
-    test_hook: bool = False,
 ) -> None:
     workdir = "/project"
     if worktree:
@@ -561,7 +544,7 @@ def _run(
     try:
         files: _Files = {
             ".claude.json": _text(_claude_config(mcp, workdir)),
-            ".claude/settings.json": _text(_settings(test_hook)),
+            ".claude/settings.json": _text(_settings()),
             ".claude/CLAUDE.md": _text(_SANDBOX_RULES.read_text()),
             ".claude/statusline.sh": _file(_STATUSLINE),
             ".claude/project-name": _text(project_dir.name),
@@ -673,15 +656,6 @@ def main():
         ),
     )
     parser.add_argument(
-        "--test-hook",
-        action="store_true",
-        help=(
-            "Install the Stop hook that runs `agent-test --full` and "
-            "blocks the agent from finishing while tests fail "
-            "(disabled by default)"
-        ),
-    )
-    parser.add_argument(
         "--memory",
         type=_parse_memory,
         metavar="SIZE",
@@ -720,5 +694,4 @@ def main():
     if not _TOKEN_FILE.exists():
         _login(image)
 
-    _run(project_dir, image, args.mcp_podman, args.worktree,
-         args.test_hook)
+    _run(project_dir, image, args.mcp_podman, args.worktree)

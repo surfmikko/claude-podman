@@ -31,7 +31,7 @@ MCP bearer token off the host disk.
 The bind mount also exposes the host's `venv/`, which has the wrong
 OS/arch for the container. `claude_podman/sandbox-rules.md` is
 injected into the session's global memory and tells Claude to use
-`venv-claude/` instead.
+`.claude-data/opt/venv` instead.
 
 ## Image files (`rootfs/`)
 
@@ -60,18 +60,8 @@ only manage what it created.
 Base image: `python:3-slim-trixie` plus tools, with `claude` installed
 by the official script, running as the `claude` user. Other types
 (`--type rust`, `--type python`) are
-`claude_podman/images/<type>.Containerfile` layered on the base.
+`claude_podman/images/<type>.Containerfile` layered on the base. Adding
+a `<type>.Containerfile` there adds an image type.
 
-## Code search (`semble`)
-
-Semble (tree-sitter chunks, static embeddings, BM25 + vector) is
-installed in the base image with its model, using uv-managed Python
-3.13 (tree-sitter has no wheels for the newest Python). Claude runs its
-CLI one-shot (`semble search`, `semble find-related`) per the sandbox
-rules; no MCP server is registered, since a resident server cost about
-150 MB per session. A search takes about 0.6 s and frees its memory on
-exit. The index
-is written to `/project/.claude-index/linux-<arch>/`, which is
-gitignored and keyed by architecture so a project shared between
-differently-built containers never mixes indexes. The host never runs
-it. Research: `issue/local-code-search.md`.
+Rules for project images: prefer `debian:bookworm-slim` or an official
+service image; avoid Alpine (musl libc compatibility risk).

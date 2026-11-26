@@ -60,9 +60,10 @@ Install scripts in `claude_podman/rootfs/opt/installer/` are copied
 into the image at `/opt/installer/`, and the session's instructions
 tell Claude to run them when a task needs a missing tool. They install
 per session under `~/.local`, need no root, and vanish with the
-container. Currently there is `mongodb` (`mongod` 8.0 by default, or
+container. Currently there are `mongodb` (`mongod` 8.0 by default, or
 `mongodb 7.0` for another series), which is what libraries like
-mongobox need. To add a tool, drop an executable script in that
+mongobox need, and `node` (latest LTS Node.js with npm and npx, or
+`node 22` for another series). To add a tool, drop an executable script in that
 directory and rebuild the image.
 
 For services that run as separate containers (databases, queues), use
@@ -99,7 +100,7 @@ just the token or the whole `export CLAUDE_CODE_OAUTH_TOKEN=...` line.
   to set up `doc/` (documentation) and `issue/` (task lists).
 - **Sandbox rules:** `claude_podman/sandbox-rules.md` becomes the
   session's global memory. It covers the host/container file split,
-  the `venv-claude/` virtualenv and the installer scripts.
+  the `.claude-data/opt/venv` virtualenv and the installer scripts.
 - **Git identity:** `user.name` and `user.email` from the host's git
   config (per-project overrides apply) are passed as
   `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. The host's `~/.gitconfig` is never

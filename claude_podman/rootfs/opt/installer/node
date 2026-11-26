@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Install Node.js (with npm and npx) for this container session.
+
+Usage: node [VERSION_PREFIX]   e.g. `node 22` or `node 22.11`
+Default: the latest LTS release.
+
+Downloads the official nodejs.org tarball, checks it against the
+published SHASUMS256.txt, extracts it to
+~/.local/share/node/<version>/ and symlinks node, npm and npx into
+~/.local/bin. Nothing needs root. Does nothing if node is already on
+PATH.
+"""
+import hashlib
+import json
+import platform
+import shutil
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+DIST = "https://nodejs.org/dist"
+HOME = Path.home() / ".local"
+ARCHS = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+BINARIES = ("node", "npm", "npx")
+
+
+def fetch(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=60) as resp:
+        return resp.read()
+
+
+def find_version(prefix: str) -> str | None:
+    index = json.loads(fetch(f"{DIST}/index.json"))
+    for entry in index:  # newest first
+        version = entry["version"]
+        if prefix:
+            if version.startswith(f"v{prefix}"):
+                return version
+        elif entry["lts"]:
+            return version
+    return None
+
+
+def expected_sha(version: str, name: str) -> str:
+    sums = fetch(f"{DIST}/{version}/SHASUMS256.txt").decode()
+    for line in sums.splitlines():
+        digest, _, filename = line.partition("  ")
+        if filename == name:
+            return digest
+    sys.exit(f"no checksum for {name}")
+
+
+def download_extract(version: str, arch: str, dest: Path) -> Path:
+    name = f"node-{version}-linux-{arch}"
+    archive = f"{name}.tar.xz"
+    url = f"{DIST}/{version}/{archive}"
+    print(f"downloading {url}")
+    data = fetch(url)
+    if hashlib.sha256(data).hexdigest() != expected_sha(version, archive):
+        sys.exit(f"checksum mismatch for {archive}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        archive_path = Path(tmp) / archive
+        archive_path.write_bytes(data)
+        with tarfile.open(archive_path) as tar:
+            tar.extractall(tmp, filter="data")
+        shutil.rmtree(dest, ignore_errors=True)
+        (Path(tmp) / name).rename(dest)
+    return dest
+
+
+def link_binaries(root: Path) -> None:
+    bin_dir = HOME / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for binary in BINARIES:
+        link = bin_dir / binary
+        link.unlink(missing_ok=True)
+        link.symlink_to(root / "bin" / binary)
+
+
+def main() -> None:
+    existing = shutil.which("node")
+    if existing:
+        print(existing)
+        return
+    arch = ARCHS.get(platform.machine())
+    if arch is None:
+        sys.exit(f"no Node.js build for {platform.machine()}")
+    prefix = sys.argv[1].lstrip("v") if len(sys.argv) > 1 else ""
+    version = find_version(prefix)
+    if version is None:
+        sys.exit(f"no Node.js release matching '{prefix}'")
+    root = download_extract(
+        version, arch, HOME / "share" / "node" / version
+    )
+    link_binaries(root)
+    print(f"node {version} -> {HOME / 'bin' / 'node'}")
+
+
+if __name__ == "__main__":
+    main()

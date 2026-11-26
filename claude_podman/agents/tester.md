@@ -15,7 +15,8 @@ spec, test conventions) first.
 - Flag gaps worth tracking in your report.
 - Where the platform can't be exercised in the sandbox, write
   logic-level tests.
-- Run tests only with `agent-test`; exit codes, timeouts and test
+- Run tests only with `agent-test` (`--full` adds coverage; cover reported
+  uncovered changed lines with tests, never exclusions); exit codes, timeouts and test
   refactoring limits are in the sandbox rules. On exit 2, or when
   something can't be exercised here, report what is left for host
   verification (sandbox rules, "Host verification").
