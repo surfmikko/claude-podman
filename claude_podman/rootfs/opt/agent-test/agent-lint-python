@@ -156,12 +156,26 @@ def complexity(blocks, path):
                    path)
 
 
+def copy_files(files, work):
+    for name in files:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, work / name)
+
+
 def check_radon(files):
-    for _, lines in run_tool([PYTHON, "-m", "radon", "cc", "-j"], files):
-        for path, blocks in json_output(lines, "radon", {}).items():
-            if isinstance(blocks, dict):  # {"error": ...}
-                CTX.die(2, f"radon failed on {path}: {blocks.get('error')}")
-            complexity(blocks, path)
+    """Radon always reads ./setup.cfg, ./radon.cfg and ./pyproject.toml, so
+    run it in a temp dir holding only copies of `files`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        copy_files(files, work)
+        cmd = ["sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", str(work),
+               PYTHON, "-m", "radon", "cc", "-j"]
+        for _, lines in run_tool(cmd, files):
+            for path, blocks in json_output(lines, "radon", {}).items():
+                if isinstance(blocks, dict):  # {"error": ...}
+                    CTX.die(2, f"radon failed on {path}: "
+                               f"{blocks.get('error')}")
+                complexity(blocks, path)
 
 
 def check_bandit(files):
@@ -213,9 +227,7 @@ def check_cqa(files):
     work = Path(tempfile.mkdtemp(prefix="cqa-", dir=cache))
     out = work.with_suffix(".csv")
     try:
-        for name in files:
-            (work / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, work / name)
+        copy_files(files, work)
         CTX.run([str(VENV / "bin" / "analyze_code_quality"), str(work),
                  "--output", str(out)], fail=2, stderr_log=stderr_log())
         if not out.is_file():
@@ -231,6 +243,8 @@ def check_cqa(files):
         work.with_suffix(".txt").unlink(missing_ok=True)
     for item in rows:
         path = (item["File"] or "").removeprefix("./")
+        if os.path.isabs(path):
+            path = os.path.relpath(path, work)
         if path in files:
             line = item["Line Number"] or ""
             finding(path, int(line) if line.isdigit() else 0, "code-quality-analyzer",
