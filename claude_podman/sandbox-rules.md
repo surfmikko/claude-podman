@@ -50,17 +50,19 @@ it's session-only. Treat it as disposable scratch: never commit it.
 
 ## Installing tools for yourself
 
-Missing tools (databases, servers, CLIs) are installed per session by
-helper scripts in `/opt/installer/`, one per tool. When a task needs a
-tool that isn't installed, `ls` that directory and run the matching
-script (`/opt/installer/<tool>`). The sandbox has no sudo, so the
-scripts are the only way to install system tools (programs such as
-`node`, `make`, `gcc`). They are idempotent and install under
-`~/.local`. Read a script's header comment for usage. If none matches,
-say so instead of improvising an install. Project packages
+Missing system tools (programs such as `node`, `make`, `gcc`) are
+installed per session. Prefer a Debian package: `sudo apt-get update`
+then `sudo apt-get install -y --no-install-recommends <pkg>`. Sudo is
+limited to `apt-get` and `dpkg`; use it only for package installs, as
+files root creates in `/project` end up owned by a foreign uid on the
+host. If there is no suitable package (e.g. `mongod`), `ls
+/opt/installer/` has helper scripts, one per tool, that install under
+`~/.local` without root (`/opt/installer/<tool>`, header comment has
+usage; idempotent). If neither fits, say so instead of improvising an
+install. Installs vanish with the session. Project packages
 (formatters, linters, test deps) are not system tools: install them
 with pip into the sandbox venv, or with npm into `node_modules` (needs
-the `node` installer first).
+the `node` tool installed first).
 
 # Host rules (what you write for the user's machine)
 

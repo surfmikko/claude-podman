@@ -15,9 +15,11 @@ FROM python:3-slim-trixie
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        curl make ripgrep neovim jq libcurl4 libexpat1 \
+        curl make ripgrep neovim jq libcurl4 libexpat1 sudo \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash claude \
+    && echo 'claude ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/dpkg' > /etc/sudoers.d/claude \
+    && chmod 0440 /etc/sudoers.d/claude \
     && mkdir -p /home/claude/.claude && chown -R claude:claude /home/claude/.claude
 
 COPY --from=git-build /usr/local/ /usr/local/

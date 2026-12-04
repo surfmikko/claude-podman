@@ -42,8 +42,14 @@ Containerfile edit; it does need an image rebuild.
 - `opt/statusline-footer`: the status line plugin, loaded with
   `--plugin-dir`.
 - `opt/installer/<tool>`: per-session install scripts (no root,
-  installs under `~/.local`). `sandbox-rules.md` tells Claude to run
-  these for missing tools such as `mongod`.
+  installs under `~/.local`), for tools with no Debian package such as
+  `mongod`. `sandbox-rules.md` tells Claude to prefer
+  `sudo apt-get install` and fall back to these.
+
+The `claude` user has passwordless sudo for `apt-get` and `dpkg` only
+(`/etc/sudoers.d/claude`). This is effectively container root, since
+maintainer scripts run arbitrary code; it is acceptable because the
+container is rootless (root maps to a subuid, never host root).
 
 ## `mcp_podman` (opt-in, `--mcp-podman`)
 
