@@ -20,6 +20,12 @@ host; it only runs inside the container.
   (`pyproject.toml` reads it). Bump it in the commit that makes the
   change; the user tags and releases.
 
+# Sandbox rules
+
+`claude_podman/sandbox-rules.md` is copied into the container as its
+global `~/.claude/CLAUDE.md`. Edit the source file, never the copy;
+agents and commands refer to it as "the sandbox rules".
+
 # Docs (read the relevant one before working)
 
 Read the relevant doc before working in its area.

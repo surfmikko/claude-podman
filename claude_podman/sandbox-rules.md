@@ -14,7 +14,7 @@ has its own `.claude-data/`.
 The project's own instructions (its `CLAUDE.md`) override these rules
 where they conflict. Exception: "do not run tests unless asked" does
 not apply when your task is to run or verify tests; being dispatched as
-`coder` or `tester`, or running `/test`, counts as asked.
+`coder`, or running `/test`, counts as asked.
 
 The sandbox is plain Linux: no GUI, Xcode/iOS, Max/Ableton, or
 display/audio device (target-specific limits live in their own
@@ -90,7 +90,8 @@ Issue files are committed. When an issue is done and verified, move
 anything worth keeping (decisions, rejected alternatives, gotchas, how
 it was verified) into `doc/` if it is architecture/spec level, else
 into the commit message, then delete the issue file in the closing
-commit. Git history keeps the rest.
+commit. Delete an issue file only when the user tells the main session
+to. Git history keeps the rest.
 
 Task marks in an issue file: `[ ]` not started, `[x]` done and
 verified, `[~]` see "Host verification". Only the agent doing the task
@@ -117,13 +118,15 @@ container-only: the host never writes here.
   `doc/agent-test.md`.
 
 Review agents (`reviewer`, `security`, `ui-reviewer`) put the full
-report in `var/report/` and turn each finding that needs action (a
+report in `var/report/`, never edit the reviewed `issue/<name>.md`
+(problems in it are findings), and turn each finding that needs action (a
 defect or a change you recommend, not a remark) into a task in
 `issue/<topic>-<agent>.md`, where `<topic>` is the reviewed subject and
 `<agent>` the agent type; append if the file exists. Format: a heading,
 a line linking the report, then `## Tasks` with numbered `- [ ] N.
-text` items (the `tasks` agent's format, without its `Spec:` line).
-Nothing needing action stays only in `var/`.
+text` items, each optionally followed by a `Done when:` line. `coder`
+later fixes from that file and marks its tasks. Nothing needing action
+stays only in `var/`.
 
 ## Running tests
 

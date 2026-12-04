@@ -5,9 +5,8 @@ model: sonnet
 ---
 
 UI/UX review. Check `doc/` for intended behavior and existing
-conventions first; write findings to `.claude-data/var/report/` and open a new
-`issue/<topic>-ui-reviewer.md` for findings that need action (sandbox
-rules, "Container data").
+conventions first. Report and file findings as in the sandbox rules,
+"Container data" (`issue/<topic>-ui-reviewer.md`).
 
 ## Checklist
 

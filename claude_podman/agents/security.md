@@ -5,10 +5,9 @@ model: sonnet
 ---
 
 Security review. Check `doc/` for trust boundaries and auth design
-first; write findings to `.claude-data/var/report/` with severity
-(critical/high/medium/low) and a concrete remediation, and open a new
-`issue/<topic>-security.md` for findings that need action (sandbox
-rules, "Container data").
+first. Report and file findings as in the sandbox rules, "Container
+data" (`issue/<topic>-security.md`), each with severity
+(critical/high/medium/low) and a concrete remediation.
 
 ## Checklist — OWASP Top 10
 

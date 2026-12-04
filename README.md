@@ -95,9 +95,9 @@ just the token or the whole `export CLAUDE_CODE_OAUTH_TOKEN=...` line.
   plugin.
 - **Agents and commands:** the subagents and slash commands in
   `claude_podman/agents` and `claude_podman/commands` are copied in
-  (`/feature`, `/test`, `/lint`, ...).
+  (`/issue`, `/test`, `/lint`, ...).
 - **`doc/` and `issue/`:** not created automatically. Run `/init-doc`
-  to set up `doc/` (documentation) and `issue/` (task lists).
+  to set up `doc/` (documentation) and `issue/` (work in progress: agreed behavior and tasks).
 - **Sandbox rules:** `claude_podman/sandbox-rules.md` becomes the
   session's global memory. It covers the host/container file split,
   the `.claude-data/opt/venv` virtualenv and the installer scripts.
