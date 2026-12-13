@@ -597,7 +597,7 @@ def test_rewrite_lock_held_only_when_rewriting(
         repo.write("requirements.txt", SSH_REQ)
     result = []
     worker = threading.Thread(
-        target=lambda: result.append(repo.run(STUB_SLEEP="5")))
+        target=lambda: result.append(repo.run(STUB_SLEEP="2")))
     worker.start()
     deadline = time.time() + 30
     while not repo.calls("pytest") and time.time() < deadline:

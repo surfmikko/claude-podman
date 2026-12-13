@@ -190,7 +190,7 @@ def test_nonzero_exit_is_tooling_failure(cqa):
 def test_timeout_is_tooling_failure(cqa):
     cqa.write("a.py")
     proc = cqa.run("a.py", "--full", CQA_CSV=csv_text(), CQA_SLEEP="30",
-                   AGENT_TEST_TIMEOUT="2")
+                   AGENT_TEST_TIMEOUT="1")
     assert proc.returncode == 2
 
 

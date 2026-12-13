@@ -308,7 +308,7 @@ def test_hanging_tool_times_out_as_exit_2(repo):
 
 def test_tool_within_timeout_is_fine(repo):
     repo.write("a.py")
-    findings(repo.run("a.py", STUB_SLEEP="1", AGENT_TEST_TIMEOUT="20"))
+    findings(repo.run("a.py", STUB_SLEEP="0.3", AGENT_TEST_TIMEOUT="20"))
 
 
 def test_long_file_list_is_chunked_and_complete(repo):

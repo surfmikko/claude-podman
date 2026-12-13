@@ -288,7 +288,7 @@ def test_run_timeout_kills_group_and_hints(
     ctx.setup()
     marker = tmp_path / "child-survived"
     script = ("import subprocess, sys, time\n"
-              f"subprocess.Popen(['sh','-c','sleep 3; touch {marker}'])\n"
+              f"subprocess.Popen(['sh','-c','sleep 1.5; touch {marker}'])\n"
               "time.sleep(30)")
     start = time.time()
     with pytest.raises(SystemExit) as exc:
@@ -298,7 +298,7 @@ def test_run_timeout_kills_group_and_hints(
     out = capsys.readouterr().out
     assert "timed out after 1s" in out
     assert "Do not raise the limit" in out
-    time.sleep(3.5)
+    time.sleep(1)
     assert not marker.exists()
 
 
