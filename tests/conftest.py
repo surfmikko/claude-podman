@@ -150,13 +150,26 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("XDG_CACHE_HOME", str(h / ".cache"))
-    from claude_podman import cli
+    from claude_podman import brain, cli
 
     root = h / ".cache" / "claude-podman"
     monkeypatch.setattr(cli, "_CACHE_ROOT", root)
     monkeypatch.setattr(cli, "_AUTH_DIR", root / "auth")
     monkeypatch.setattr(cli, "_TOKEN_FILE", root / "auth" / "token")
+    monkeypatch.setattr(brain, "BRAIN_DIR", h / "scratch" / "brain")
     return h
+
+
+TOKEN = "secret-oauth-token"
+
+
+@pytest.fixture
+def token(home: Path) -> None:
+    """A saved OAuth token, so main() skips the login."""
+    from claude_podman import cli
+
+    cli._TOKEN_FILE.parent.mkdir(parents=True)
+    cli._TOKEN_FILE.write_text(TOKEN + "\n")
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ dynamic = ["version"]
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = []
+dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
 mcp = [
@@ -25,6 +25,8 @@ dev = [
 
 [project.scripts]
 claude-podman = "claude_podman.cli:main"
+brain = "claude_podman.brain_cli:brain_main"
+lobe = "claude_podman.brain_cli:lobe_main"
 claude-podman-mcp = "mcp_podman.server:main"
 
 [tool.setuptools.dynamic]
@@ -38,6 +40,8 @@ include = ["claude_podman*", "mcp_podman*"]
 claude_podman = [
     "images/*.Containerfile",
     "sandbox-rules.md",
+    "brain-skill.md",
+    "brain-curator.md",
     "statusline.sh",
     "agents/*.md",
     "commands/*.md",

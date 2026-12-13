@@ -5,14 +5,7 @@ import sys
 import pytest
 
 from claude_podman import cli
-
-TOKEN = "secret-oauth-token"
-
-
-@pytest.fixture
-def token(home):
-    cli._TOKEN_FILE.parent.mkdir(parents=True)
-    cli._TOKEN_FILE.write_text(TOKEN + "\n")
+from conftest import TOKEN
 
 
 @pytest.fixture

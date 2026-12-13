@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from claude_podman import SESSION_LABEL_KEY, SESSION_IMAGE_PREFIX
+from claude_podman import SESSION_LABEL_KEY, SESSION_IMAGE_PREFIX, brain
 from claude_podman.__version__ import __version__
 
 IMAGE_BASE = "claude-podman"
@@ -28,6 +28,8 @@ _AGENTS_DIR = _PKG_DIR / "agents"
 _COMMANDS_DIR = _PKG_DIR / "commands"
 _IMAGES_DIR = _PKG_DIR / "images"
 _SANDBOX_RULES = _PKG_DIR / "sandbox-rules.md"
+_BRAIN_SKILL = _PKG_DIR / "brain-skill.md"
+_BRAIN_CURATOR = _PKG_DIR / "brain-curator.md"
 _STATUSLINE = _PKG_DIR / "statusline.sh"
 _AUTH_DIR = _CACHE_ROOT / "auth"
 _TOKEN_FILE = _AUTH_DIR / "token"
@@ -483,7 +485,7 @@ def _login(image: str) -> None:
     )
 
 
-def _gitconfig(project_dir: Path) -> str:
+def _gitconfig(project_dir: Path, with_brain: bool = False) -> str:
     # Only the identity, written to a container-local file, rather than
     # mounting ~/.gitconfig, which would expose credential helpers and
     # other host config to the sandbox.
@@ -497,11 +499,15 @@ def _gitconfig(project_dir: Path) -> str:
                 text=True,
             )
         except FileNotFoundError:
-            return ""
+            break
         value = r.stdout.strip()
         if value:
             lines.append(f"\t{field} = {json.dumps(value)}")
-    return "[user]\n" + "\n".join(lines) + "\n" if lines else ""
+    config = "[user]\n" + "\n".join(lines) + "\n" if lines else ""
+    if with_brain:
+        # The mounts keep the host's owner, which git may not trust.
+        config += '[safe]\n\tdirectory = /brain\n\tdirectory = /brain/*\n'
+    return config
 
 
 _WORKTREES_DIR = ".claude/worktrees"
@@ -585,6 +591,7 @@ def _run(
     image: str,
     use_mcp: bool,
     worktree: Optional[str] = None,
+    brain_mounts: Optional[list[str]] = None,
 ) -> None:
     workdir = "/project"
     if worktree:
@@ -630,7 +637,11 @@ def _run(
             **_dir_files(_AGENTS_DIR, ".claude/agents"),
             **_dir_files(_COMMANDS_DIR, ".claude/commands"),
         }
-        if gitconfig := _gitconfig(project_dir):
+        if brain_mounts:
+            # Only sessions with a brain pay for its descriptions.
+            files[".claude/skills/brain/SKILL.md"] = _file(_BRAIN_SKILL)
+            files[".claude/agents/brain-curator.md"] = _file(_BRAIN_CURATOR)
+        if gitconfig := _gitconfig(project_dir, bool(brain_mounts)):
             files[".gitconfig"] = _text(gitconfig)
 
         cmd = [
@@ -638,6 +649,8 @@ def _run(
             "-v", f"{project_dir}:/project",
             "--workdir", workdir,
         ]
+        for spec in brain_mounts or []:
+            cmd += ["-v", spec]
         if sys.platform == "linux":
             # Rootless Podman maps the container's claude user to a
             # subuid, so bind mounts owned by the host user would be
@@ -744,11 +757,29 @@ def main():
             "existing machine is not resized; a warning shows how"
         ),
     )
+    parser.add_argument(
+        "--brain",
+        metavar="SET",
+        nargs="?",
+        const="",
+        help=(
+            "Mount the brain at /brain: all of it, or only SET (a set "
+            "from brain.yaml). Without the flag, only a project with a "
+            "brain.yaml entry mounts its set"
+        ),
+    )
     args = parser.parse_args()
 
     project_dir = Path(args.project_dir).resolve()
     if not project_dir.is_dir():
         sys.exit(f"error: {project_dir} is not a directory")
+
+    try:
+        brain_mounts = brain.mounts(
+            project_dir, args.brain or None, required=args.brain is not None
+        )
+    except brain.BrainError as e:
+        sys.exit(f"error: {e}")
 
     _ensure_podman(args.memory)
     _sweep_stale()
@@ -774,4 +805,6 @@ def main():
     if not _TOKEN_FILE.exists():
         _login(image)
 
-    _run(project_dir, image, args.mcp_podman, args.worktree)
+    _run(
+        project_dir, image, args.mcp_podman, args.worktree, brain_mounts
+    )

@@ -38,10 +38,10 @@ def run_main(monkeypatch, tmp_path, home):
 
 def test_defaults(run_main, tmp_path):
     log = run_main()
-    project, image, mcp, worktree = log["run"][0]
+    project, image, mcp, worktree, brain_mounts = log["run"][0]
     assert project == tmp_path.resolve()
     assert image == cli._image_name(cli.DEFAULT_TYPE)
-    assert (mcp, worktree) == (False, None)
+    assert (mcp, worktree, brain_mounts) == (False, None, [])
     assert log["ensure"] == [None]
     assert not log["login"] and not log["build"]
 
@@ -63,7 +63,7 @@ def test_worktree_requires_value(run_main, capsys):
 
 def test_all_run_flags_together(run_main):
     log = run_main("--mcp-podman", "--worktree", "b")
-    assert log["run"][0][2:] == (True, "b")
+    assert log["run"][0][2:4] == (True, "b")
 
 
 def test_type_selects_image(run_main):
