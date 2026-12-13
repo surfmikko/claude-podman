@@ -1,10 +1,14 @@
 """Shared fixtures: a fake `podman` and an isolated HOME/cache dir."""
+import importlib
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
 import pytest
+
+from claude_podman import brain, cli
 
 
 @dataclass
@@ -130,8 +134,8 @@ class FakeProc:
     kill = terminate
 
 
-@pytest.fixture
-def fake_podman(monkeypatch: pytest.MonkeyPatch) -> FakePodman:
+@pytest.fixture(name="fake_podman")
+def fake_podman_fixture(monkeypatch: pytest.MonkeyPatch) -> FakePodman:
     """Patch subprocess.run/Popen process-wide with a FakePodman."""
     fake = FakePodman()
     monkeypatch.setattr(subprocess, "run", fake.run)
@@ -139,8 +143,8 @@ def fake_podman(monkeypatch: pytest.MonkeyPatch) -> FakePodman:
     return fake
 
 
-@pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+@pytest.fixture(name="home")
+def home_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Temp HOME with XDG_CACHE_HOME under it.
 
     claude_podman.cli computes its cache paths at import time, so the
@@ -150,8 +154,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("XDG_CACHE_HOME", str(h / ".cache"))
-    from claude_podman import brain, cli
-
     root = h / ".cache" / "claude-podman"
     monkeypatch.setattr(cli, "_CACHE_ROOT", root)
     monkeypatch.setattr(cli, "_AUTH_DIR", root / "auth")
@@ -166,10 +168,9 @@ TOKEN = "secret-oauth-token"
 @pytest.fixture
 def token(home: Path) -> None:
     """A saved OAuth token, so main() skips the login."""
-    from claude_podman import cli
-
-    cli._TOKEN_FILE.parent.mkdir(parents=True)
-    cli._TOKEN_FILE.write_text(TOKEN + "\n")
+    token_file = home / ".cache" / "claude-podman" / "auth" / "token"
+    token_file.parent.mkdir(parents=True)
+    token_file.write_text(TOKEN + "\n")
 
 
 @pytest.fixture
@@ -192,9 +193,6 @@ def mcp_server(
     test. Project dir is `tmp_path / "project"`; session is MCP_SESSION,
     token MCP_TOKEN. Skips below Python 3.10.
     """
-    import importlib
-    import sys
-
     if sys.version_info < (3, 10):
         pytest.skip("mcp_podman needs Python 3.10+")
     project = tmp_path / "project"

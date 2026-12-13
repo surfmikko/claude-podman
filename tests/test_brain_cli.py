@@ -8,8 +8,8 @@ import yaml
 from claude_podman import brain, brain_cli
 
 
-@pytest.fixture(autouse=True)
-def identity(monkeypatch):
+def _git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give git a committer and keep it away from the system config."""
     for who in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{who}_NAME", "T")
         monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@example.com")
@@ -17,14 +17,16 @@ def identity(monkeypatch):
 
 
 def git(cwd: Path, *args: str) -> str:
+    """Run git in `cwd` and return its stdout."""
     return subprocess.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
     ).stdout
 
 
-@pytest.fixture
-def upstream(tmp_path) -> Path:
+@pytest.fixture(name="upstream")
+def upstream_repo(tmp_path, monkeypatch) -> Path:
     """A bare repo with one commit, like a lobe on a git host."""
+    _git_identity(monkeypatch)
     work = tmp_path / "up-work"
     work.mkdir()
     git(work, "init", "-q", "-b", "main")
@@ -36,23 +38,17 @@ def upstream(tmp_path) -> Path:
     return bare
 
 
-def run(capsys, main, *argv: str) -> str:
-    main(list(argv))
-    return capsys.readouterr().out
-
-
-def brain_main(*argv):
-    brain_cli.brain_main(list(argv))
-
-
-@pytest.fixture
-def ready(home, capsys):
+@pytest.fixture(name="ready")
+def ready_brain(home, capsys, monkeypatch):
+    """An initialised brain; returns its directory."""
+    _git_identity(monkeypatch)
     brain_cli.brain_main(["init"])
     capsys.readouterr()
-    return brain.BRAIN_DIR
+    return home / "scratch" / "brain"
 
 
 def test_init_creates_brain(ready):
+    """init writes the skeleton and commits it."""
     assert (ready / "local" / "rules" / "README.md").is_file()
     assert (ready / ".gitignore").read_text() == "remote/\ncache/\n"
     assert yaml.safe_load((ready / "brain.yaml").read_text()) == {
@@ -61,12 +57,15 @@ def test_init_creates_brain(ready):
     assert git(ready, "log", "--format=%s").strip() == "Create the brain"
 
 
-def test_init_twice_fails(ready):
+@pytest.mark.usefixtures("ready")
+def test_init_twice_fails():
+    """init refuses to run over an existing brain."""
     with pytest.raises(SystemExit, match="already a brain"):
         brain_cli.brain_main(["init"])
 
 
-def test_lobe_clone_lists_and_mounts(ready, upstream, capsys):
+def test_lobe_clone_lists_and_mounts(ready, upstream):
+    """Cloning a lobe lists it in brain.yaml with an origin remote."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     assert (ready / "remote" / "team" / "a.md").is_file()
     assert brain.load(ready)["remote"] == {"team": str(upstream)}
@@ -74,22 +73,28 @@ def test_lobe_clone_lists_and_mounts(ready, upstream, capsys):
 
 
 def test_lobe_clone_default_name(ready, upstream):
+    """The lobe name defaults to the repository name."""
     brain_cli.lobe_main(["clone", str(upstream)])
     assert (ready / "remote" / "team").is_dir()
 
 
 @pytest.mark.parametrize("name", ["..", "a/b", "-x", ""])
-def test_bad_lobe_name_refused(ready, upstream, name):
+@pytest.mark.usefixtures("ready")
+def test_bad_lobe_name_refused(upstream, name):
+    """Names that could escape remote/ or look like options are refused."""
     with pytest.raises(SystemExit, match="invalid name"):
         brain_cli.lobe_main(["clone", str(upstream), name])
 
 
-def test_failed_clone_reports(ready, tmp_path):
+@pytest.mark.usefixtures("ready")
+def test_failed_clone_reports(tmp_path):
+    """A failed clone exits with a message."""
     with pytest.raises(SystemExit, match="clone of"):
         brain_cli.lobe_main(["clone", str(tmp_path / "missing.git")])
 
 
 def test_lobe_init_registers_without_url(ready):
+    """lobe init registers a lobe with no URL and refuses a repeat."""
     brain_cli.lobe_main(["init", "mine"])
     assert brain.load(ready)["remote"] == {"mine": ""}
     assert (ready / "remote" / "mine" / ".git").is_dir()
@@ -98,6 +103,7 @@ def test_lobe_init_registers_without_url(ready):
 
 
 def test_status_diff_commit_push_cycle(ready, upstream, capsys, monkeypatch):
+    """status, diff, commit and push work through one lobe."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     capsys.readouterr()
     lobe = ready / "remote" / "team"
@@ -131,6 +137,7 @@ def test_status_diff_commit_push_cycle(ready, upstream, capsys, monkeypatch):
 def test_fetch_fast_forwards_and_clones_missing(
     ready, upstream, tmp_path, capsys
 ):
+    """fetch fast-forwards a lobe and reports what is new."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     lobe = ready / "remote" / "team"
     other = tmp_path / "other"
@@ -149,7 +156,8 @@ def test_fetch_fast_forwards_and_clones_missing(
     assert "up to date" in capsys.readouterr().out
 
 
-def test_fetch_rebases_local_commits(ready, upstream, tmp_path, capsys):
+def test_fetch_rebases_local_commits(ready, upstream, tmp_path):
+    """fetch rebases local commits onto the new upstream ones."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     lobe = ready / "remote" / "team"
     (lobe / "mine.md").write_text("m\n")
@@ -166,6 +174,7 @@ def test_fetch_rebases_local_commits(ready, upstream, tmp_path, capsys):
 
 
 def test_fetch_dirty_tree_stops(ready, upstream, tmp_path):
+    """fetch stops when the working tree conflicts."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     lobe = ready / "remote" / "team"
     other = tmp_path / "other"
@@ -178,7 +187,8 @@ def test_fetch_dirty_tree_stops(ready, upstream, tmp_path):
         brain_cli.lobe_main(["team", "fetch"])
 
 
-def test_config_is_rewritten_before_use(ready, upstream, capsys):
+def test_config_is_rewritten_before_use(ready, upstream):
+    """A lobe's .git/config is rewritten from the whitelist before use."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     lobe = ready / "remote" / "team"
     marker = lobe / "ran"
@@ -196,6 +206,7 @@ def test_config_is_rewritten_before_use(ready, upstream, capsys):
 
 
 def test_hooks_do_not_run(ready, upstream):
+    """Git hooks in a lobe never run."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     lobe = ready / "remote" / "team"
     hook = lobe / ".git" / "hooks" / "pre-commit"
@@ -207,6 +218,7 @@ def test_hooks_do_not_run(ready, upstream):
 
 
 def test_brain_push_warns_outside_local(ready, tmp_path, capsys, monkeypatch):
+    """Pushing the brain warns about files outside local/."""
     bare = tmp_path / "brain.git"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
     data = brain.load(ready)
@@ -221,15 +233,18 @@ def test_brain_push_warns_outside_local(ready, tmp_path, capsys, monkeypatch):
     assert "main" in git(bare, "branch")
 
 
-def test_push_needs_url(ready):
+@pytest.mark.usefixtures("ready")
+def test_push_needs_url():
+    """Pushing a lobe without a URL is refused."""
     brain_cli.lobe_main(["init", "mine"])
     with pytest.raises(SystemExit, match="no URL"):
         brain_cli.lobe_main(["mine", "push"])
 
 
 def test_brain_clone_clones_listed_lobes(
-    ready, upstream, tmp_path, capsys, monkeypatch
+    ready, upstream, tmp_path, monkeypatch
 ):
+    """brain clone also clones the lobes the brain lists."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     git(ready, "add", "-A")
     git(ready, "commit", "-qm", "team")
@@ -245,6 +260,7 @@ def test_brain_clone_clones_listed_lobes(
 
 
 def test_lobe_name_from_cwd_and_usage(ready, upstream, monkeypatch, capsys):
+    """The lobe name comes from the cwd, else usage errors."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     monkeypatch.chdir(ready / "remote" / "team")
     brain_cli.lobe_main(["diff"])
@@ -258,28 +274,36 @@ def test_lobe_name_from_cwd_and_usage(ready, upstream, monkeypatch, capsys):
         brain_cli.lobe_main(["nope", "diff"])
 
 
-def test_url_must_not_look_like_an_option(ready):
+@pytest.mark.usefixtures("ready")
+def test_url_must_not_look_like_an_option():
+    """A URL starting with a dash is refused."""
     with pytest.raises(SystemExit, match="invalid repository URL"):
         brain_cli.lobe_main(["clone", "--upload-pack=touch x", "bad"])
 
 
-def test_status_clean(ready, capsys):
+@pytest.mark.usefixtures("ready")
+def test_status_clean(capsys):
+    """status prints "clean" when nothing changed."""
     brain_cli.brain_main(["status"])
     assert capsys.readouterr().out == "clean\n"
 
 
-def test_no_brain_reports_error(home):
+@pytest.mark.usefixtures("home")
+def test_no_brain_reports_error():
+    """Without a brain, commands exit with a message."""
     with pytest.raises(SystemExit, match="cannot read"):
         brain_cli.brain_main(["status"])
 
 
 def test_remote_must_be_a_mapping(ready):
+    """A non-mapping remote section is reported."""
     (ready / "brain.yaml").write_text("remote: 1\n")
     with pytest.raises(SystemExit, match="'remote' must be a mapping"):
         brain_cli.brain_main(["status"])
 
 
 def test_lobe_dir_without_git_refused(ready):
+    """A listed lobe directory without .git is reported."""
     (ready / "remote" / "x").mkdir(parents=True)
     brain.save(ready, {"remote": {"x": ""}})
     with pytest.raises(SystemExit, match="not a git repository"):
@@ -287,6 +311,7 @@ def test_lobe_dir_without_git_refused(ready):
 
 
 def test_fetch_clones_missing_lobe(ready, upstream, capsys):
+    """fetch clones a listed lobe whose directory is missing."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     subprocess.run(["rm", "-rf", str(ready / "remote" / "team")], check=True)
     brain_cli.brain_main(["fetch"])
@@ -295,6 +320,7 @@ def test_fetch_clones_missing_lobe(ready, upstream, capsys):
 
 
 def test_relisting_a_lobe_refused(ready, upstream):
+    """Cloning a lobe that is already listed is refused."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     subprocess.run(["rm", "-rf", str(ready / "remote" / "team")], check=True)
     with pytest.raises(SystemExit, match="already listed"):
@@ -304,6 +330,7 @@ def test_relisting_a_lobe_refused(ready, upstream):
 def test_branch_without_origin_counterpart_not_updated(
     ready, upstream, capsys
 ):
+    """A local-only branch is not updated by fetch."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     lobe = ready / "remote" / "team"
     (lobe / "b.md").write_text("b\n")
@@ -316,19 +343,23 @@ def test_branch_without_origin_counterpart_not_updated(
 
 
 def test_push_from_detached_head_refused(ready, upstream):
+    """Pushing from a detached HEAD is refused."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     git(ready / "remote" / "team", "checkout", "-q", "--detach")
     with pytest.raises(SystemExit, match="detached HEAD"):
         brain_cli.lobe_main(["team", "push"])
 
 
-def test_unknown_lobe_operation(ready, upstream):
+@pytest.mark.usefixtures("ready")
+def test_unknown_lobe_operation(upstream):
+    """An unknown lobe operation prints usage."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     with pytest.raises(SystemExit, match="usage"):
         brain_cli.lobe_main(["team", "bogus"])
 
 
 def test_init_writes_self_documenting_files(ready):
+    """init writes the index and the local lobe files."""
     index = (ready / "index.md").read_text()
     assert "- [local](local/index.md): Your own pages" in index
     for name in ("lobe.yaml", "index.md", "log.md"):
@@ -336,6 +367,7 @@ def test_init_writes_self_documenting_files(ready):
 
 
 def test_index_lists_lobes_in_rank_order(ready, upstream):
+    """index lists lobes in rank order with their descriptions."""
     brain_cli.lobe_main(["clone", str(upstream), "team"])
     brain_cli.lobe_main(["init", "mine"])
     (ready / "remote" / "team" / "lobe.yaml").write_text(
@@ -355,6 +387,7 @@ def test_index_lists_lobes_in_rank_order(ready, upstream):
 
 
 def test_broken_lobe_yaml_is_ignored(ready):
+    """An unparsable lobe.yaml does not stop indexing."""
     (ready / "local" / "lobe.yaml").write_text(": [\n")
     brain_cli.brain_main(["index"])
     assert "Your own pages" in (ready / "index.md").read_text()
