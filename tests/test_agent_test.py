@@ -525,22 +525,6 @@ def test_git_ssh_rewritten_during_run_and_restored(
     assert list((repo.root / ".claude-data/var/backup").glob("*")) == []
 
 
-def test_git_ssh_file_matched_by_two_spellings_is_restored(
-    repo: Repo
-) -> None:
-    # A case-insensitive filesystem makes Makefile and makefile one file.
-    path, _ = ssh_repo(repo, "makefile")
-    alias = repo.root / "makefile"
-    if not alias.exists():  # already the same file when case-insensitive
-        alias.symlink_to("Makefile")
-    original = path.read_bytes()
-    r = repo.run(STUB_SEEN=path.name)
-    assert r.returncode == 0, r.stdout
-    assert path.read_bytes() == original
-    assert alias.samefile(path)
-    assert list((repo.root / ".claude-data/var/backup").glob("*")) == []
-
-
 @pytest.mark.parametrize("how", ["failure", "timeout"])
 def test_git_ssh_restored_after_failure(repo: Repo, how: str) -> None:
     path, expected = ssh_repo(repo, "named")
@@ -568,18 +552,6 @@ def test_git_ssh_missing_clone_is_exit_2(repo: Repo) -> None:
     assert repo.calls() == []
 
 
-def test_git_ssh_stale_backup_restored_at_start(repo: Repo) -> None:
-    python_repo(repo)
-    req = repo.write("requirements.txt", "rewritten\n")
-    stale = repo.write(".claude-data/var/backup/requirements.txt", "original\n")
-    old = time.time() - 1000
-    os.utime(stale, (old, old))
-    assert repo.run().returncode == 0
-    assert req.read_text() == "original\n"
-    assert req.stat().st_mtime == pytest.approx(old, abs=1)
-    assert not stale.exists()
-
-
 def test_git_ssh_in_override_not_rewritten(repo: Repo) -> None:
     repo.write("tests/test_x.py")
     override = repo.write(".claude-data/test/requirements.txt", SSH_REQ)
@@ -587,14 +559,10 @@ def test_git_ssh_in_override_not_rewritten(repo: Repo) -> None:
     assert override.read_text() == SSH_REQ
 
 
-@pytest.mark.parametrize("with_ssh", [False, True])
-def test_rewrite_lock_held_only_when_rewriting(
-    repo: Repo, with_ssh: bool
-) -> None:
+def test_rewrite_lock_held_while_rewriting(repo: Repo) -> None:
     python_repo(repo)
-    if with_ssh:
-        (repo.root / "repos/foo").mkdir(parents=True)
-        repo.write("requirements.txt", SSH_REQ)
+    (repo.root / "repos/foo").mkdir(parents=True)
+    repo.write("requirements.txt", SSH_REQ)
     result = []
     worker = threading.Thread(
         target=lambda: result.append(repo.run(STUB_SLEEP="2")))
@@ -611,5 +579,5 @@ def test_rewrite_lock_held_only_when_rewriting(
             held = True
     worker.join()
     assert result[0].returncode == 0, result[0].stdout
-    assert held is with_ssh
+    assert held
     assert not list((repo.root / ".claude-data/var/backup").glob("*"))

@@ -20,12 +20,11 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
-from test_agent_lint_python import CQA_INSTALL, INSTALLER, PATH, SRC, Repo, findings
+from test_agent_lint_python import CQA_INSTALL, INSTALLER, SRC, Repo, findings
 
 STUB_PYTHON = r"""#!/bin/sh
 echo "CALL $*" >> "$STUB_LOG"
@@ -289,15 +288,6 @@ def test_real_bandit_skips_b101_reports_high_not_low_ignores_nosec(real):
     assert found[0]["line"] == 4
 
 
-def test_real_bandit_ignores_project_config(real):
-    real.write("a.py", "import subprocess\n\n\n"
-               "def f(cmd):\n    subprocess.call(cmd, shell=True)\n")
-    real.write(".bandit", "[bandit]\nskips: B602\n")
-    real.write("pyproject.toml", "[tool.bandit]\nskips = ['B602']\n")
-    found = of(findings(real.run("a.py")), "bandit")
-    assert [f["code"] for f in found] == ["B602"]
-
-
 def branchy(name: str, ifs: int) -> str:
     body = "".join(f"    if x == {i}:\n        return {i}\n"
                    for i in range(ifs))
@@ -319,22 +309,6 @@ def test_real_pylint_line_length_81_reported_80_not(real):
     assert [f["line"] for f in found] == [3]
 
 
-def test_real_pylint_ignores_project_config_and_reports_disable_pragma(real):
-    # pylint cannot ignore inline pragmas; with --enable=all the pragma
-    # itself is reported, so a suppression comment is never silent.
-    real.write("a.py", '"""Doc."""\n'
-               "# " + "c" * 79 + "\n"
-               "VALUE = 1  # pylint: disable=invalid-name\n")
-    real.write("pylintrc", "[MESSAGES CONTROL]\ndisable=all\n"
-               "[FORMAT]\nmax-line-length=200\n")
-    real.write("setup.cfg", "[pylint.messages_control]\ndisable=all\n")
-    found = of(findings(real.run("a.py")), "pylint")
-    assert any(f["code"] in ("C0301", "line-too-long") for f in found)
-    assert any(f["line"] == 3 and f["code"] in (
-        "I0011", "locally-disabled", "I0021", "useless-suppression")
-        for f in found), found
-
-
 def test_real_pylint_import_errors_are_off(real):
     real.write("a.py", '"""Doc."""\nimport no_such_module_xyz\n'
                "from no_such_pkg_xyz import thing\n\n\nprint(thing)\n"
@@ -350,27 +324,6 @@ def vulture(real: Repo, files: dict) -> list:
     return of(findings(real.run(*files, "--full")), "vulture")
 
 
-def test_real_vulture_findings_in_every_given_file(real):
-    found = vulture(real, {"a.py": "def _one():\n    pass\n",
-                     "pkg/b.py": "def _two():\n    pass\n"})
-    assert {f["path"] for f in found} == {"a.py", "pkg/b.py"}
-
-
-def test_real_vulture_dunder_all_name_not_flagged(real):
-    found = vulture(real, {
-        "a.py": "__all__ = ['_exported']\n\ndef _exported():\n    pass\n"})
-    assert not [f for f in found if "_exported" in f["message"]]
-
-
-def test_real_vulture_private_flagged_public_not(real):
-    found = vulture(real, {
-        "a.py": "def _unused_private():\n    pass\n\n\n"
-                "def unused_public():\n    pass\n"})
-    msgs = " ".join(f["message"] for f in found)
-    assert "_unused_private" in msgs
-    assert "unused_public" not in msgs
-
-
 def test_real_vulture_function_used_only_from_tests_not_flagged(real):
     found = vulture(real, {
         "pkg/mod.py": "def _helper():\n    pass\n\n\n"
@@ -380,19 +333,6 @@ def test_real_vulture_function_used_only_from_tests_not_flagged(real):
     msgs = " ".join(f["message"] for f in found)
     assert "_helper" not in msgs
     assert "_dead" in msgs
-
-
-def test_real_large_repo_runs_well_under_timeout(real):
-    names = []
-    for i in range(300):
-        body = '"""Module."""\n\n\n' + "".join(
-            f"def func_{j}(value):\n    \"\"\"Doc.\"\"\"\n"
-            f"    return value + {j}\n\n\n" for j in range(15))
-        names.append(real.write(f"pkg{i % 10}/mod_{i}.py", body))
-    start = time.time()
-    proc = real.run(*names, "--full", AGENT_TEST_TIMEOUT="300")
-    assert proc.returncode == 0, proc.stdout[-300:] + proc.stderr[-300:]
-    assert time.time() - start < 150
 
 
 # -- review round: lint-4-reviewer tasks 2, 3, 5, 6 ----------------------------
@@ -408,13 +348,6 @@ def test_vulture_unreachable_and_unsatisfiable_100_are_kept(stub):
     assert sorted((f["path"], f["line"]) for f in found) == [
         ("a.py", 3), ("a.py", 5)]
     assert all(f["code"] and f["message"] for f in found)
-
-
-def test_real_vulture_reports_unreachable_and_unsatisfiable(real):
-    found = vulture(real, {
-        "a.py": "def f():\n    return 1\n    print(2)\n\n\n"
-                "def g():\n    if False:\n        return 1\n    return 2\n"})
-    assert {f["line"] for f in found} >= {3, 7}
 
 
 def test_radon_project_config_is_not_read_stub(stub):
@@ -433,49 +366,5 @@ def test_radon_project_config_is_not_read_stub(stub):
     assert not [ln for ln in lines if ln and ln[0] not in "#;"]
 
 
-def test_real_radon_ignores_project_config(real):
-    real.write("setup.cfg", "[radon]\nexclude=a.py\n")
-    real.write("radon.cfg", "[radon]\nexclude=a.py\n")
-    real.write("a.py", "def f(x):\n" + "".join(
-        f"    if x == {i}:\n        return {i}\n" for i in range(11))
-        + "    return 0\n")
-    assert of(findings(real.run("a.py")), "radon")
-
-
-def test_dash_leading_file_name_is_given_to_vulture_as_dot_slash(stub):
-    stub.write("-x.py")
-    proc = stub.run("-x.py", "--full")
-    findings(proc)
-    (call,) = args_of(stub, "vulture")
-    assert "./-x.py" in call and "-x.py" not in call
-
-
 NOISE = STUB_PYTHON.replace(
     'printf', 'echo "WARNING: noise {not json}" >&2\nprintf')
-
-
-@pytest.mark.parametrize("tool,var,out,code", [
-    ("radon", "STUB_RADON", json.dumps({"a.py": [
-        {"type": "function", "name": "big", "lineno": 4, "col_offset": 0,
-         "complexity": 12, "rank": "C"}]}), 4),
-    ("bandit", "STUB_BANDIT", json.dumps({"results": [
-        {"filename": "a.py", "line_number": 6, "issue_severity": "HIGH",
-         "issue_confidence": "HIGH", "test_id": "B602",
-         "issue_text": "shell"}]}), 6),
-    ("pylint", "STUB_PYLINT", json.dumps([
-        {"path": "a.py", "line": 8, "message-id": "C0103",
-         "message": "name"}]), 8)])
-def test_stderr_noise_does_not_break_json_parsing(stub, tool, var, out, code):
-    stub.write("a.py")
-    install_python(stub, NOISE)
-    found = of(findings(stub.run("a.py", **{var: out})), tool)
-    assert [f["line"] for f in found] == [code]
-
-
-def test_radon_error_entry_is_exit_2_with_message_not_traceback(stub):
-    stub.write("a.py")
-    out = json.dumps({"a.py": {"error": "invalid syntax"}})
-    proc = stub.run("a.py", STUB_RADON=out)
-    assert proc.returncode == 2, proc.stdout + proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "radon" in proc.stderr

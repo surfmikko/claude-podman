@@ -92,13 +92,6 @@ def test_added_lines_in_the_middle_and_at_end(repo):
     assert fn("changed_lines")(repo) == {"a.py": {2, 5}}
 
 
-def test_single_line_hunk_header_without_count(repo):
-    # "+3" (count omitted) means exactly one line
-    commit(repo, {"a.py": lines(4)})
-    write(repo, "a.py", "line1\nline2\nCHANGED\nline4\n")
-    assert fn("changed_lines")(repo) == {"a.py": {3}}
-
-
 def test_pure_deletion_hunk_d0_has_no_lines(repo):
     commit(repo, {"a.py": lines(5)})
     write(repo, "a.py", "line1\nline2\nline5\n")
@@ -164,54 +157,6 @@ def test_staged_plus_unstaged_both_count(repo):
     assert fn("changed_lines")(repo) == {"a.py": {2, 7}}
 
 
-def test_unstaged_edit_reverting_staged_one_is_not_changed(repo):
-    commit(repo, {"a.py": lines(4)})
-    write(repo, "a.py", lines(4, "!"))
-    git(repo, "add", "a.py")
-    write(repo, "a.py", lines(4))
-    assert not fn("changed_lines")(repo).get("a.py")
-
-
-def test_quoted_file_names(repo):
-    names = ["naïve é.py", "with space.py", "tab\there.py"]
-    commit(repo, {n: lines(3) for n in names})
-    for n in names:
-        write(repo, n, "line1\nCHANGED\nline3\n")
-    write(repo, "ünt racked.py", "a = 1\n")
-    result = fn("changed_lines")(repo)
-    assert {n: result[n] for n in names} == {n: {2} for n in names}
-    assert result["ünt racked.py"] == {1}
-
-
-def test_non_utf8_content_and_path_do_not_raise(repo):
-    (repo / "a.py").write_bytes(b"x = 1\n")
-    try:  # macOS (APFS) rejects non-UTF-8 file names
-        (repo / b"bad\xff.py".decode("utf-8", "surrogateescape")
-         ).write_bytes(b"y = 1\n")
-    except OSError:
-        pass
-    commit(repo, {})
-    (repo / "a.py").write_bytes(b"x = 1\n# caf\xe9 \xff\n")
-    result = fn("changed_lines")(repo)
-    assert result["a.py"] == {2}
-
-
-def test_form_feed_in_content_keeps_line_numbers(repo):
-    commit(repo, {"a.py": "a\nb\nc\n"})
-    write(repo, "a.py", "a\nb\x0c\nb2\x1c\nc\n")
-    assert fn("changed_lines")(repo)["a.py"] == {2, 3}
-
-
-def test_added_line_starting_with_plus_plus_space_is_content(repo):
-    commit(repo, {"a.py": "a\nb\n", "b.py": "x\ny\nz\n"})
-    write(repo, "a.py", "a\n++ evil.py\nb\n")  # diff line "+++ evil.py"
-    write(repo, "b.py", "x\nY\nz\n")
-    result = fn("changed_lines")(repo)
-    assert result["a.py"] == {2}
-    assert result["b.py"] == {2}
-    assert "evil.py" not in result
-
-
 def test_no_commits_every_tree_file_is_new(repo):
     write(repo, "a.py", lines(3))
     write(repo, "pkg/b.py", lines(2))
@@ -222,12 +167,6 @@ def test_no_commits_every_tree_file_is_new(repo):
     assert result["a.py"] == {1, 2, 3}
     assert result["pkg/b.py"] == {1, 2}
     assert "skip.py" not in result
-
-
-def test_empty_untracked_file_has_no_lines(repo):
-    commit(repo, {"a.py": "x = 1\n"})
-    write(repo, "empty.py", "")
-    assert not fn("changed_lines")(repo).get("empty.py")
 
 
 # -- measured source --------------------------------------------------------

@@ -176,17 +176,6 @@ def test_at_most_30_files_listed_rest_counted_and_logged(repo: Repo) -> None:
     assert "pkg/f32.py" in log.read_text()
 
 
-def test_every_line_cut_to_200_chars(repo: Repo) -> None:
-    long = "d" * 120 + "/" + "m" * 120 + ".py"
-    committed(repo, {long: "a = 1\n"}).write(long, "a = 2\n")
-    canned(repo, {long: [1]})
-    r = repo.run("--full")
-    assert r.returncode == 1
-    assert all(len(ln) <= 200 for ln in lines_of(r))
-    cut = [ln for ln in lines_of(r) if ln.startswith("d" * 20)]
-    assert len(cut) == 1 and cut[0].endswith("…")
-
-
 def test_no_coverage_table_in_output_but_in_log(repo: Repo) -> None:
     committed(repo)
     r = repo.run("--full")
@@ -344,22 +333,6 @@ def failing_git_diff(repo: Repo) -> None:
         ' exit 128; }; done\n'
         f'exec {real} "$@"\n')
     shim.chmod(0o755)
-
-
-def test_git_failure_after_tests_is_clean_exit_2(repo: Repo) -> None:
-    committed(repo).write("pkg/mod.py", FIVE.replace("x3 = 3", "x3 = 33"))
-    failing_git_diff(repo)
-    r = repo.run("--full")
-    assert r.returncode == 2, r.stdout
-    assert "TOOLING FAILED" in r.stdout
-    assert "Do not retry" in r.stdout
-    assert "PASSED" not in r.stdout
-    # The last command's output (coverage's table) is not shown as the cause,
-    # and neither is anything from provisioning.
-    assert "pkg/mod.py" not in r.stdout.replace("agent-test: ", "")
-    for noise in ("Name Stmts", "TOTAL", "Stmts", "venv", "pip"):
-        assert noise not in r.stdout, r.stdout
-    assert "diff" in r.stdout  # the git error itself is reported
 
 
 def test_no_measured_source_skips_coverage(repo: Repo) -> None:

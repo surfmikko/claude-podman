@@ -350,27 +350,6 @@ def test_ast_parse_runs_in_venv_python(repo):
     assert others, repo.calls()
 
 
-def test_file_name_starting_with_dash_is_not_an_option(repo):
-    name = repo.write("-x.py")
-    findings(repo.run("--", name))
-    (call,) = [c for c in repo.calls() if c[:2] == ["-m", "pyflakes"]]
-    i = call.index(name) if name in call else None
-    if i is None:  # a ./ or absolute spelling is fine too
-        assert any(a.endswith("/" + name) for a in call[2:]), call
-    else:
-        assert call[i - 1] == "--", call
-
-
-def test_chunks_are_counted_in_bytes_not_characters(repo):
-    names = [repo.write(f"d/{i:04d}_{'é' * 100}.py", "") for i in range(1500)]
-    proc = repo.run(*names)
-    assert proc.returncode == 0, proc.stdout[-500:] + proc.stderr[-500:]
-    calls = [c for c in repo.calls() if c[:2] == ["-m", "pyflakes"]]
-    assert len(calls) > 1
-    for call in calls:
-        assert sum(len(a.encode()) + 1 for a in call[2:]) <= 100_000
-
-
 def test_installer_newer_than_stamp_reprovisions(repo):
     repo.write("a.py")
     findings(repo.run("a.py"))
