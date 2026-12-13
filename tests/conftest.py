@@ -2,7 +2,7 @@
 import importlib
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
@@ -26,12 +26,39 @@ class Call:
         """argv without the leading program name."""
         return self.argv[1:]
 
+    def values(self, flag: str) -> list:
+        """The argument following each occurrence of `flag`."""
+        return [
+            self.args[i + 1] for i, a in enumerate(self.args) if a == flag
+        ]
+
+    def value(self, flag: str) -> str:
+        """The argument following the first occurrence of `flag`."""
+        return self.args[self.args.index(flag) + 1]
+
 
 @dataclass
 class Reply:
+    """A scripted result for one fake subprocess call."""
+
     returncode: int = 0
     stdout: str = ""
     stderr: str = ""
+
+    def completed(
+        self, argv: list, kwargs: dict
+    ) -> subprocess.CompletedProcess:
+        """The CompletedProcess subprocess.run would return for `kwargs`."""
+        text = kwargs.get("text") or kwargs.get("universal_newlines")
+        out: Any = self.stdout if text else self.stdout.encode()
+        err: Any = self.stderr if text else self.stderr.encode()
+        if not kwargs.get("capture_output"):
+            out = err = None
+        if kwargs.get("check") and self.returncode:
+            raise subprocess.CalledProcessError(
+                self.returncode, argv, out, err
+            )
+        return subprocess.CompletedProcess(argv, self.returncode, out, err)
 
 
 Scripted = Union[Reply, Callable[[Call], Reply]]
@@ -75,6 +102,11 @@ class FakePodman:
             and c.args[: len(prefix)] == list(prefix)
         ]
 
+    def podman_call(self, *prefix: str) -> Call:
+        """The one recorded podman call whose args start with `prefix`."""
+        (call,) = self.podman_calls(*prefix)
+        return call
+
     def _reply(self, call: Call) -> Reply:
         for prefix, rule in reversed(self._rules):
             if call.argv[: len(prefix)] == prefix:
@@ -94,41 +126,35 @@ class FakePodman:
         return call
 
     def run(self, argv: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+        """Stand-in for subprocess.run: record, then reply as scripted."""
         call = self._record(argv, kwargs, popen=False)
-        r = self._reply(call)
-        text = kwargs.get("text") or kwargs.get("universal_newlines")
-        out: Any = r.stdout if text else r.stdout.encode()
-        err: Any = r.stderr if text else r.stderr.encode()
-        if not kwargs.get("capture_output"):
-            out = err = None
-        cp = subprocess.CompletedProcess(call.argv, r.returncode, out, err)
-        if kwargs.get("check") and r.returncode:
-            raise subprocess.CalledProcessError(
-                r.returncode, call.argv, out, err
-            )
-        return cp
+        return self._reply(call).completed(call.argv, kwargs)
 
     def popen(self, argv: Any, **kwargs: Any) -> "FakeProc":
+        """Stand-in for subprocess.Popen: record, then reply as scripted."""
         call = self._record(argv, kwargs, popen=True)
         return FakeProc(self._reply(call))
 
 
 class FakeProc:
+    """The Popen stand-in returned by `FakePodman.popen`."""
+
     def __init__(self, reply: Reply) -> None:
         self.returncode: Optional[int] = None
         self.pid = 4242
         self._reply = reply
-        self.terminated = False
 
     def poll(self) -> Optional[int]:
+        """The exit code, or None while the process has not been waited."""
         return self.returncode
 
-    def wait(self, timeout: Optional[float] = None) -> int:
+    def wait(self, *_args: Any, **_kwargs: Any) -> int:
+        """Finish at once with the scripted exit code, timeouts ignored."""
         self.returncode = self._reply.returncode
         return self.returncode
 
     def terminate(self) -> None:
-        self.terminated = True
+        """Exit as if killed by SIGTERM."""
         self.returncode = -15
 
     kill = terminate
@@ -155,28 +181,64 @@ def home_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("XDG_CACHE_HOME", str(h / ".cache"))
     root = h / ".cache" / "claude-podman"
-    monkeypatch.setattr(cli, "_CACHE_ROOT", root)
-    monkeypatch.setattr(cli, "_AUTH_DIR", root / "auth")
-    monkeypatch.setattr(cli, "_TOKEN_FILE", root / "auth" / "token")
-    monkeypatch.setattr(brain, "BRAIN_DIR", h / "scratch" / "brain")
+    repointed = [
+        (cli, "_CACHE_ROOT", root),
+        (cli, "_AUTH_DIR", root / "auth"),
+        (cli, "_TOKEN_FILE", root / "auth" / "token"),
+        (brain, "BRAIN_DIR", h / "scratch" / "brain"),
+    ]
+    for module, name, value in repointed:
+        monkeypatch.setattr(module, name, value)
     return h
 
 
 TOKEN = "secret-oauth-token"
 
 
+@pytest.fixture(name="cache_dir")
+def cache_root(home: Path) -> Path:
+    """The claude-podman cache root inside the temp HOME."""
+    return home / ".cache" / "claude-podman"
+
+
+@pytest.fixture(name="token_file")
+def token_path(cache_dir: Path) -> Path:
+    """Where the OAuth token is stored (the file may not exist yet)."""
+    return cache_dir / "auth" / "token"
+
+
 @pytest.fixture
-def token(home: Path) -> None:
+def token(token_file: Path) -> None:
     """A saved OAuth token, so main() skips the login."""
-    token_file = home / ".cache" / "claude-podman" / "auth" / "token"
     token_file.parent.mkdir(parents=True)
     token_file.write_text(TOKEN + "\n")
 
 
-@pytest.fixture
-def cache_dir(home: Path) -> Path:
-    """The claude-podman cache root inside the temp HOME."""
-    return home / ".cache" / "claude-podman"
+@dataclass
+class CliRunner:
+    """Calls the real cli.main() from a project directory."""
+
+    monkeypatch: pytest.MonkeyPatch
+    project: Path
+
+    def __post_init__(self) -> None:
+        self.project = self.project.resolve()
+
+    def __call__(self, *argv: str) -> None:
+        """Run main() as `claude-podman *argv` with the project as cwd."""
+        self.monkeypatch.chdir(self.project)
+        self.monkeypatch.setattr("sys.argv", ["claude-podman", *argv])
+        cli.main()
+
+
+@pytest.fixture(name="main_")
+def main_runner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> CliRunner:
+    """Run the real main() from a fresh project directory."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    return CliRunner(monkeypatch, project)
 
 
 MCP_SESSION = "test-session"
@@ -184,9 +246,7 @@ MCP_TOKEN = "test-token"
 
 
 @pytest.fixture
-def mcp_server(
-    tmp_path: Path, fake_podman: FakePodman, monkeypatch: pytest.MonkeyPatch
-):
+def mcp_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Fresh `mcp_podman.server` module imported with a test env.
 
     The module reads its env at import time, so it is re-imported per

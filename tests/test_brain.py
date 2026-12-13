@@ -4,6 +4,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from conftest import CliRunner
 
 from claude_podman import brain, cli
 from claude_podman.cli import _gitconfig as gitconfig
@@ -144,25 +145,18 @@ def test_overlap_with_project_refused(brain_dir, home, where):
 @pytest.mark.usefixtures("brain_dir", "token")
 def test_cli_mounts_brain_and_trusts_it(project, monkeypatch, fake_podman):
     """main() mounts the brain after the project dir."""
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("sys.argv", ["claude-podman"])
-    cli.main()
+    CliRunner(monkeypatch, project)()
     (create,) = fake_podman.podman_calls("create")
-    mounts = [
-        create.args[i + 1]
-        for i, a in enumerate(create.args)
-        if a == "-v"
-    ]
-    assert mounts == [f"{project}:/project"] + brain.mounts(project)
+    assert create.values("-v") == (
+        [f"{project}:/project"] + brain.mounts(project)
+    )
 
 
 @pytest.mark.usefixtures("home")
 def test_cli_brain_error_exits_before_podman(project, monkeypatch, fake_podman):
     """A brain error exits before podman is called."""
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("sys.argv", ["claude-podman", "--brain", "x"])
     with pytest.raises(SystemExit, match="no brain"):
-        cli.main()
+        CliRunner(monkeypatch, project)("--brain", "x")
     assert not fake_podman.calls
 
 
@@ -177,9 +171,7 @@ def test_session_gets_brain_skill_and_agent_only_with_a_brain(
     project, monkeypatch, fake_podman
 ):
     """A session with a brain gets the brain skill and agent."""
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("sys.argv", ["claude-podman"])
-    cli.main()
+    CliRunner(monkeypatch, project)()
     files = _copied_files(fake_podman)
     assert ".claude/skills/brain/SKILL.md" in files
     assert ".claude/agents/brain-curator.md" in files
@@ -190,9 +182,7 @@ def test_session_without_brain_has_no_brain_files(
     project, monkeypatch, fake_podman
 ):
     """A session without a brain gets no brain files."""
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("sys.argv", ["claude-podman"])
-    cli.main()
+    CliRunner(monkeypatch, project)()
     assert not [n for n in _copied_files(fake_podman) if "brain" in n]
 
 
@@ -236,8 +226,6 @@ def test_bare_brain_flag_mounts_the_brain(
     brain_dir, project, monkeypatch, fake_podman
 ):
     """A bare --brain mounts the brain."""
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("sys.argv", ["claude-podman", "--brain"])
-    cli.main()
+    CliRunner(monkeypatch, project)("--brain")
     (create,) = fake_podman.podman_calls("create")
     assert f"{brain_dir}/local:/brain/local" in create.args
