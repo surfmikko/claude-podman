@@ -40,25 +40,31 @@ exit "${STUB_EXIT:-0}"
 
 
 class Repo:
+    """A temp git repo with a copy of the dispatcher and a stub linter."""
     def __init__(self, root: Path, tools: Path, log: Path) -> None:
+        """Create the temp repo layout."""
         self.root, self.tools, self.log = root, tools, log
         self.cwd = root
 
     def write(self, rel: str, text: str = "x = 1\n") -> Path:
+        """Write `text` to `rel` under the repo root."""
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
 
     def git(self, *args: str) -> None:
+        """Run git in the repo."""
         subprocess.run(["git", *args], cwd=self.root, check=True,
                        capture_output=True, env=self.env())
 
     def commit(self) -> None:
+        """Commit everything."""
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "c")
 
     def env(self, **extra: str) -> dict:
+        """The environment for subprocesses, plus `extra`."""
         return {
             "PATH": PATH, "HOME": str(self.root),
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
@@ -68,10 +74,11 @@ class Repo:
         }
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        """Run the dispatcher with `args`, the stub controls in `env`."""
         return subprocess.run(
             [sys.executable, str(self.tools / "agent-lint"), *args],
             cwd=self.cwd, env=self.env(**env), capture_output=True,
-            text=True, timeout=60)
+            text=True, timeout=60, check=False)
 
     def linted(self) -> list:
         """Files the linter was given (sorted), without --full."""
@@ -81,15 +88,18 @@ class Repo:
         return sorted(ln for ln in lines if ln != "--full")
 
     def linter_args(self) -> list:
+        """Every argument the stub linter received."""
         return self.log.read_text().splitlines() if self.log.exists() else []
 
     @property
     def logs(self) -> list:
+        """Files in the repo's log directory, sorted."""
         return sorted((self.root / ".claude-data/var/log").glob("*"))
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Repo:
+@pytest.fixture(name="repo")
+def repo_fixture(tmp_path: Path) -> Repo:
+    """A fresh repo."""
     tools = tmp_path / "tools"
     tools.mkdir()
     shutil.copy(SRC / "agent_common.py", tools)
@@ -105,8 +115,8 @@ def repo(tmp_path: Path) -> Repo:
     return r
 
 
-@pytest.fixture
-def committed(repo: Repo) -> Repo:
+@pytest.fixture(name="committed")
+def committed_fixture(repo: Repo) -> Repo:
     """A repo with a.py, b.py, notes.txt committed."""
     for name in ("a.py", "b.py", "notes.txt"):
         repo.write(name)
@@ -115,12 +125,14 @@ def committed(repo: Repo) -> Repo:
 
 
 def out(proc: subprocess.CompletedProcess) -> str:
+    """Both output streams of a finished process."""
     return proc.stdout + proc.stderr
 
 
 # -- file selection, default mode ----------------------------------------
 
 def test_modified_file_is_linted(committed):
+    """Modified file is linted."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run()
     assert proc.returncode == 1, out(proc)
@@ -128,6 +140,7 @@ def test_modified_file_is_linted(committed):
 
 
 def test_untracked_and_added_files_are_linted(committed):
+    """Untracked and added files are linted."""
     committed.write("new.py")
     committed.write("staged.py")
     committed.git("add", "staged.py")
@@ -137,6 +150,7 @@ def test_untracked_and_added_files_are_linted(committed):
 
 
 def test_deleted_file_is_not_linted(committed):
+    """Deleted file is not linted."""
     (committed.root / "a.py").unlink()
     committed.write("b.py", "x = 3\n")
     proc = committed.run()
@@ -145,22 +159,25 @@ def test_deleted_file_is_not_linted(committed):
 
 
 def test_only_deleted_files_is_nothing_to_lint(committed):
+    """Only deleted files is nothing to lint."""
     (committed.root / "a.py").unlink()
     proc = committed.run()
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert "NOTHING TO LINT" in out(proc)
     assert committed.linted() == []
 
 
 def test_pure_rename_is_not_linted(committed):
+    """Pure rename is not linted."""
     committed.git("mv", "a.py", "renamed.py")
     proc = committed.run()
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert "NOTHING TO LINT" in out(proc)
     assert committed.linted() == []
 
 
 def test_edited_rename_is_linted_under_new_name(repo):
+    """Edited rename is linted under new name."""
     body = "".join(f"line_{i} = {i}\n" for i in range(30))
     repo.write("old.py", body)
     repo.commit()
@@ -172,6 +189,7 @@ def test_edited_rename_is_linted_under_new_name(repo):
 
 
 def test_ignored_paths_are_not_linted(committed):
+    """Ignored paths are not linted."""
     committed.write(".gitignore", "build/\nvenv/\n")
     committed.write("build/gen.py")
     committed.write("venv/lib.py")
@@ -182,6 +200,7 @@ def test_ignored_paths_are_not_linted(committed):
 
 
 def test_repos_directory_is_not_linted(committed):
+    """Repos directory is not linted."""
     committed.write("repos/clone/x.py")
     committed.write("c.py")
     proc = committed.run()
@@ -190,6 +209,7 @@ def test_repos_directory_is_not_linted(committed):
 
 
 def test_no_commits_yet_every_tree_file_counts(repo):
+    """No commits yet every tree file counts."""
     repo.write("a.py")
     repo.write("sub/b.py")
     repo.write("ignored.py")
@@ -200,6 +220,7 @@ def test_no_commits_yet_every_tree_file_counts(repo):
 
 
 def test_committed_files_are_not_linted_in_default_mode(committed):
+    """Committed files are not linted in default mode."""
     committed.write("c.py")
     committed.run()
     assert "a.py" not in committed.linted()
@@ -209,6 +230,7 @@ def test_committed_files_are_not_linted_in_default_mode(committed):
 # -- --full ---------------------------------------------------------------
 
 def test_full_lints_every_tree_file(committed):
+    """Full lints every tree file."""
     committed.write(".gitignore", "build/\n")
     committed.write("build/gen.py")
     committed.write("repos/clone/x.py")
@@ -220,6 +242,7 @@ def test_full_lints_every_tree_file(committed):
 
 
 def test_full_works_on_a_clean_tree_and_passes_full(committed):
+    """Full works on a clean tree and passes full."""
     proc = committed.run("--full")
     assert proc.returncode == 1, out(proc)
     assert "--full" in committed.linter_args()
@@ -227,12 +250,14 @@ def test_full_works_on_a_clean_tree_and_passes_full(committed):
 
 
 def test_default_mode_does_not_pass_full(committed):
+    """Default mode does not pass full."""
     committed.write("a.py", "x = 2\n")
     committed.run()
     assert "--full" not in committed.linter_args()
 
 
 def test_full_includes_untracked_files(committed):
+    """Full includes untracked files."""
     committed.write("new.py")
     committed.run("--full")
     assert committed.linted() == ["a.py", "b.py", "new.py"]
@@ -241,38 +266,43 @@ def test_full_includes_untracked_files(committed):
 # -- nothing to lint --------------------------------------------------------
 
 def test_no_uncommitted_changes(committed):
+    """No uncommitted changes."""
     proc = committed.run()
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert "agent-lint: NOTHING TO LINT: no uncommitted changes" in out(proc)
     assert committed.linted() == []
 
 
 def test_changed_files_without_a_linter(committed):
+    """Changed files without a linter."""
     committed.write("notes.txt", "changed\n")
     committed.write("new.md", "# hi\n")
     proc = committed.run()
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert ("agent-lint: NOTHING TO LINT: no changed files with a linter"
             in out(proc))
     assert committed.linter_args() == []
 
 
 def test_full_with_no_file_with_a_linter(repo):
+    """Full with no file with a linter."""
     repo.write("notes.txt")
     repo.commit()
     proc = repo.run("--full")
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert ("agent-lint: NOTHING TO LINT: no files with a linter"
             in out(proc))
 
 
 def test_full_on_empty_repo(repo):
+    """Full on empty repo."""
     proc = repo.run("--full")
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert "NOTHING TO LINT: no files with a linter" in out(proc)
 
 
 def test_unmapped_files_are_skipped_silently(committed):
+    """Unmapped files are skipped silently."""
     committed.write("notes.txt", "changed\n")
     committed.write("a.py", "x = 2\n")
     proc = committed.run()
@@ -283,19 +313,22 @@ def test_unmapped_files_are_skipped_silently(committed):
 # -- verdict, exit codes ----------------------------------------------------
 
 def test_clean_fast(committed):
+    """Clean fast."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_FINDINGS="none")
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert "agent-lint: CLEAN (fast)" in out(proc)
 
 
 def test_clean_full(committed):
+    """Clean full."""
     proc = committed.run("--full", STUB_FINDINGS="none")
-    assert proc.returncode == 0, out(proc)
+    assert not proc.returncode, out(proc)
     assert "agent-lint: CLEAN (full)" in out(proc)
 
 
 def test_blocked_fast_lists_findings(committed):
+    """Blocked fast lists findings."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_MESSAGE="bad thing")
     assert proc.returncode == 1, out(proc)
@@ -304,6 +337,7 @@ def test_blocked_fast_lists_findings(committed):
 
 
 def test_blocked_full_header(committed):
+    """Blocked full header."""
     proc = committed.run("--full")
     assert proc.returncode == 1, out(proc)
     assert "agent-lint: BLOCKED (full)" in proc.stdout
@@ -311,6 +345,7 @@ def test_blocked_full_header(committed):
 
 
 def test_linter_exit_zero_with_findings_is_blocked_not_failed(committed):
+    """Linter exit zero with findings is blocked not failed."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_EXIT="0")
     assert proc.returncode == 1
@@ -318,6 +353,7 @@ def test_linter_exit_zero_with_findings_is_blocked_not_failed(committed):
 
 
 def test_linter_crash_is_exit_2(committed):
+    """Linter crash is exit 2."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_EXIT="3", STUB_FINDINGS="none")
     assert proc.returncode == 2, out(proc)
@@ -332,6 +368,7 @@ def test_linter_crash_is_exit_2(committed):
     '{"path": "a.py", "line": 1, "tool": "t", "code": "C"',
 ])
 def test_unparseable_linter_output_is_exit_2(committed, raw):
+    """Unparseable linter output is exit 2."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_RAW=raw)
     assert proc.returncode == 2, out(proc)
@@ -339,6 +376,7 @@ def test_unparseable_linter_output_is_exit_2(committed, raw):
 
 
 def test_missing_linter_script_is_exit_2(committed):
+    """Missing linter script is exit 2."""
     (committed.tools / "agent-lint-python").unlink()
     committed.write("a.py", "x = 2\n")
     proc = committed.run()
@@ -347,6 +385,7 @@ def test_missing_linter_script_is_exit_2(committed):
 
 
 def test_dispatcher_crash_is_exit_2(committed):
+    """Dispatcher crash is exit 2."""
     committed.write("a.py", "x = 2\n")
     (committed.root / ".claude-data").write_text("not a directory")
     proc = committed.run()
@@ -355,12 +394,14 @@ def test_dispatcher_crash_is_exit_2(committed):
 
 
 def test_stop_text_is_printed_on_tooling_failure(committed):
+    """Stop text is printed on tooling failure."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_EXIT="3")
     assert "Do not retry" in proc.stdout
 
 
 def test_unknown_argument_is_not_a_clean_run(committed):
+    """Unknown argument is not a clean run."""
     proc = committed.run("--bogus")
     assert proc.returncode == 2, out(proc)
     assert "agent-lint:" in out(proc)
@@ -369,6 +410,7 @@ def test_unknown_argument_is_not_a_clean_run(committed):
 # -- no git, wrong directory -----------------------------------------------
 
 def test_no_git_is_exit_2(tmp_path):
+    """No git is exit 2."""
     tools = tmp_path / "tools"
     tools.mkdir()
     shutil.copy(SRC / "agent_common.py", tools)
@@ -383,12 +425,13 @@ def test_no_git_is_exit_2(tmp_path):
     proc = subprocess.run(
         [sys.executable, str(tools / "agent-lint")], cwd=plain,
         env={"PATH": str(bare), "HOME": str(plain)},
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, timeout=60, check=False)
     assert proc.returncode == 2, out(proc)
     assert "TOOLING FAILED" in out(proc)
 
 
 def test_not_a_git_checkout_is_exit_2(tmp_path):
+    """Not a git checkout is exit 2."""
     tools = tmp_path / "tools"
     tools.mkdir()
     shutil.copy(SRC / "agent_common.py", tools)
@@ -400,13 +443,14 @@ def test_not_a_git_checkout_is_exit_2(tmp_path):
         [sys.executable, str(tools / "agent-lint")], cwd=plain,
         env={"PATH": PATH, "HOME": str(plain),
              "GIT_CEILING_DIRECTORIES": str(tmp_path)},
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, timeout=60, check=False)
     assert proc.returncode == 2, out(proc)
     assert "agent-lint: TOOLING FAILED" in out(proc)
 
 
 @pytest.mark.parametrize("args", [(), ("--full",)])
 def test_wrong_directory_from_a_subdirectory(committed, args):
+    """Wrong directory from a subdirectory."""
     sub = committed.root / "sub"
     sub.mkdir()
     committed.cwd = sub
@@ -420,6 +464,7 @@ def test_wrong_directory_from_a_subdirectory(committed, args):
 # -- output rules, log -------------------------------------------------------
 
 def test_finding_cap_at_50_with_count_of_the_rest(committed):
+    """Finding cap at 50 with count of the rest."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_COUNT="60")
     assert proc.returncode == 1, out(proc)
@@ -430,6 +475,7 @@ def test_finding_cap_at_50_with_count_of_the_rest(committed):
 
 
 def test_long_finding_line_is_cut_to_200(committed):
+    """Long finding line is cut to 200."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run(STUB_MESSAGE="y" * 500)
     assert proc.returncode == 1, out(proc)
@@ -439,6 +485,7 @@ def test_long_finding_line_is_cut_to_200(committed):
 
 
 def test_log_name_location_and_relative_path(committed):
+    """Log name location and relative path."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run()
     logs = committed.logs
@@ -453,6 +500,7 @@ def test_log_name_location_and_relative_path(committed):
 
 
 def test_log_has_raw_tool_output_and_linter_gets_its_path(committed):
+    """Log has raw tool output and linter gets its path."""
     committed.write("a.py", "x = 2\n")
     committed.run()
     log = [p for p in committed.logs if p.name.startswith("agent-lint-")][0]
@@ -462,6 +510,7 @@ def test_log_has_raw_tool_output_and_linter_gets_its_path(committed):
 
 
 def test_output_is_filtered_to_verdict_findings_and_log(committed):
+    """Output is filtered to verdict findings and log."""
     committed.write("a.py", "x = 2\n")
     proc = committed.run()
     assert "raw tool output" not in out(proc)
@@ -471,17 +520,20 @@ def test_output_is_filtered_to_verdict_findings_and_log(committed):
 
 
 def test_data_dir_is_created_and_ignored_by_git(committed):
+    """Data dir is created and ignored by git."""
     committed.write("a.py", "x = 2\n")
     committed.run()
     data = committed.root / ".claude-data"
     assert (data / ".gitignore").read_text() == "*\n"
     status = subprocess.run(["git", "status", "--porcelain"],
                             cwd=committed.root, capture_output=True,
-                            text=True, env=committed.env()).stdout
+                            text=True, env=committed.env(),
+                            check=False).stdout
     assert ".claude-data" not in status
 
 
 def test_real_project_data_dir_is_untouched(committed):
+    """Real project data dir is untouched."""
     before = os.path.exists("/project/.claude-data/var/log") and sorted(
         os.listdir("/project/.claude-data/var/log"))
     committed.write("a.py", "x = 2\n")

@@ -21,21 +21,23 @@ the "tests" did not execute. Assumed, not in the spec: the cap line says
 "N more" (e.g. "2 more files").
 """
 import json
+import os
 import re
-import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
 import pytest
 
-from test_agent_test import (  # noqa: F401  (repo is a fixture)
-    Repo, git_commit, python_repo, repo,
+from agent_test_stub import (
+    COV_DIR, Repo, cov_calls, cov_run_env, git_commit, log_text, python_repo,
+    rcfile, repo_fixture,
 )
 
+__all__ = ["repo_fixture"]  # the `repo` fixture
+
 FIVE = "".join(f"x{i} = {i}\n" for i in range(1, 6))
-CHANGED = "".join(f"x{i} = {i * 10}\n" for i in range(1, 6))
-COV_DIR = ".claude-data/var/coverage"
 
 
 def canned(repo: Repo, missing: dict, percent: float = 87.4) -> None:
@@ -61,17 +63,15 @@ def committed(repo: Repo, files: Optional[dict] = None) -> Repo:
     return repo
 
 
-def cov_calls(repo: Repo) -> list:
-    return [c for c in repo.calls("venv-python") if " -m coverage " in c]
-
-
 def lines_of(r) -> list:
+    """The output lines of the run `r`."""
     return r.stdout.splitlines()
 
 
 # -- gate ------------------------------------------------------------------
 
 def test_uncovered_changed_line_fails(repo: Repo) -> None:
+    """An uncovered changed line fails the run and is listed."""
     committed(repo).write("pkg/mod.py", FIVE.replace("x3 = 3", "x3 = 33"))
     canned(repo, {"pkg/mod.py": [3]})
     r = repo.run("--full")
@@ -85,10 +85,11 @@ def test_uncovered_changed_line_fails(repo: Repo) -> None:
 
 
 def test_covered_changed_line_passes(repo: Repo) -> None:
+    """Uncovered lines that did not change do not gate."""
     committed(repo).write("pkg/mod.py", FIVE.replace("x3 = 3", "x3 = 33"))
     canned(repo, {"pkg/mod.py": [1, 5]})  # uncovered, but not changed
     r = repo.run("--full")
-    assert r.returncode == 0, r.stdout
+    assert not r.returncode, r.stdout
     out = lines_of(r)
     assert out[0] == "agent-test: PASSED (full)"
     assert "coverage: 87% total (not gated)" in out
@@ -99,6 +100,7 @@ def test_covered_changed_line_passes(repo: Repo) -> None:
 
 @pytest.mark.parametrize("percent", [0, 100])
 def test_total_percentage_never_gates(repo: Repo, percent: int) -> None:
+    """The total percentage never decides the exit code."""
     changed = percent == 100  # 100% total with an uncovered changed line
     committed(repo).write("pkg/mod.py", FIVE.replace("x3 = 3", "x3 = 33"))
     canned(repo, {"pkg/mod.py": [3] if changed else [1]}, percent)
@@ -108,13 +110,15 @@ def test_total_percentage_never_gates(repo: Repo, percent: int) -> None:
 
 
 def test_changed_non_statement_is_not_gated(repo: Repo) -> None:
+    """Changed docstrings and comments are not gated."""
     committed(repo, {"pkg/c.py": '"""doc"""\n# comment\nx = 1\n'})
     repo.write("pkg/c.py", '"""doc 2"""\n# comment 2\nx = 1\n')
     canned(repo, {"pkg/c.py": []})  # coverage reports no statement missing
-    assert repo.run("--full").returncode == 0
+    assert not repo.run("--full").returncode
 
 
 def test_untracked_file_has_every_line_changed(repo: Repo) -> None:
+    """Every line of an untracked file counts as changed."""
     committed(repo).write("pkg/new.py", FIVE)
     canned(repo, {"pkg/new.py": [2, 3, 5]})
     r = repo.run("--full")
@@ -123,6 +127,7 @@ def test_untracked_file_has_every_line_changed(repo: Repo) -> None:
 
 
 def test_staged_change_counts(repo: Repo) -> None:
+    """A staged change counts as changed."""
     committed(repo).write("pkg/mod.py", FIVE.replace("x2 = 2", "x2 = 22"))
     subprocess.run(["git", "add", "pkg/mod.py"], cwd=repo.root, check=True)
     canned(repo, {"pkg/mod.py": [2]})
@@ -130,18 +135,20 @@ def test_staged_change_counts(repo: Repo) -> None:
 
 
 def test_tests_and_repos_are_never_gated(repo: Repo) -> None:
+    """Files under tests/ and repos/ are never gated."""
     committed(repo, {"repos/dep/d.py": "a = 1\n"})
     repo.write("tests/test_x.py", "def test_x():\n    pass\n")
     repo.write("repos/dep/d.py", "a = 2\n")
     canned(repo, {"tests/test_x.py": [1, 2], "repos/dep/d.py": [1]})
     r = repo.run("--full")
-    assert r.returncode == 0, r.stdout
+    assert not r.returncode, r.stdout
     assert "test_x.py" not in r.stdout and "d.py" not in r.stdout
 
 
 # -- output ----------------------------------------------------------------
 
 def test_ranges_merged_and_files_sorted(repo: Repo) -> None:
+    """Changed lines are merged into ranges, files are sorted."""
     ten = "".join(f"v{i} = {i}\n" for i in range(1, 12))
     committed(repo, {"b/two.py": ten, "a/one.py": ten})
     new = "".join(f"v{i} = {i}\n" if i in (1, 5, 6) else f"v{i} = 0\n"
@@ -162,6 +169,7 @@ def test_ranges_merged_and_files_sorted(repo: Repo) -> None:
 
 
 def test_at_most_30_files_listed_rest_counted_and_logged(repo: Repo) -> None:
+    """Only 30 files are listed, the rest counted and logged."""
     names = [f"pkg/f{i:02d}.py" for i in range(1, 33)]
     committed(repo, {n: "a = 1\n" for n in names})
     for n in names:
@@ -169,27 +177,26 @@ def test_at_most_30_files_listed_rest_counted_and_logged(repo: Repo) -> None:
     canned(repo, {n: [1] for n in reversed(names)})
     r = repo.run("--full")
     assert r.returncode == 1
-    listed = [ln for ln in lines_of(r) if re.match(r"pkg/f\d\d\.py: ", ln)]
-    assert [ln.split(":")[0] for ln in listed] == names[:30]
+    assert re.findall(r"^(pkg/f\d\d\.py): ", r.stdout, re.M) == names[:30]
     assert re.search(r"\b2 more\b", r.stdout), r.stdout
-    log = next((repo.root / ".claude-data/var/log").glob("agent-test-*"))
-    assert "pkg/f32.py" in log.read_text()
+    assert "pkg/f32.py" in log_text(repo)
 
 
 def test_no_coverage_table_in_output_but_in_log(repo: Repo) -> None:
+    """The coverage table goes to the log only."""
     committed(repo)
     r = repo.run("--full")
-    assert r.returncode == 0
+    assert not r.returncode
     assert "Stmts" not in r.stdout and "TOTAL" not in r.stdout
-    log = next((repo.root / ".claude-data/var/log").glob("agent-test-*"))
-    assert "TOTAL 10 1 90%" in log.read_text()
+    assert "TOTAL 10 1 90%" in log_text(repo)
 
 
 # -- commands, config and data location ------------------------------------
 
 def test_coverage_command_sequence_and_args(repo: Repo) -> None:
+    """Coverage runs as run, combine, json, report with the rcfile."""
     committed(repo)
-    assert repo.run("--full", "-k", "foo").returncode == 0
+    assert not repo.run("--full", "-k", "foo").returncode
     cov = cov_calls(repo)
     assert [c.split()[3] for c in cov] == ["run", "combine", "json", "report"]
     rc = re.search(r"--rcfile=(\S+)", cov[0])[1]
@@ -200,14 +207,18 @@ def test_coverage_command_sequence_and_args(repo: Repo) -> None:
     assert repo.calls("pytest") == []
 
 
+def tree_snapshot(repo: Repo) -> set:
+    """The repo paths outside .claude-data and .git."""
+    return {p for p in repo.root.rglob("*")
+            if ".claude-data" not in p.parts and ".git" not in p.parts}
+
+
 def test_data_only_under_var_coverage_and_no_rc_in_repo(repo: Repo) -> None:
+    """Coverage data and rcfile live under var/coverage, not in the repo."""
     committed(repo)
-    before = {p for p in repo.root.rglob("*")
-              if ".claude-data" not in p.parts and ".git" not in p.parts}
-    assert repo.run("--full").returncode == 0
-    after = {p for p in repo.root.rglob("*")
-             if ".claude-data" not in p.parts and ".git" not in p.parts}
-    assert after == before  # no .coveragerc, .coverage*, coverage.json
+    before = tree_snapshot(repo)
+    assert not repo.run("--full").returncode
+    assert tree_snapshot(repo) == before  # no .coveragerc, .coverage*, json
     (run_dir,) = (repo.root / COV_DIR).iterdir()
     assert re.fullmatch(r"\d{8}-\d{6}-\d+", run_dir.name)
     names = {p.name for p in run_dir.iterdir()}
@@ -216,16 +227,22 @@ def test_data_only_under_var_coverage_and_no_rc_in_repo(repo: Repo) -> None:
     assert any(n.endswith(".json") for n in names)
 
 
+def rc_has(text: str, pattern: str, flags: int = 0) -> bool:
+    """Whether a line of the rcfile `text` matches `pattern`."""
+    return re.search(pattern, text, re.M | flags) is not None
+
+
 def test_rcfile_is_fixed_line_coverage(repo: Repo) -> None:
+    """The generated rcfile measures lines of the source only."""
     committed(repo, {"top.py": "a = 1\n"})
-    assert repo.run("--full").returncode == 0
-    rc = re.search(r"--rcfile=(\S+)", cov_calls(repo)[0])[1]
+    assert not repo.run("--full").returncode
+    rc = rcfile(repo)
     assert Path(rc).parent.parent == repo.root / COV_DIR
     text = Path(rc).read_text()
-    assert re.search(r"^parallel\s*=\s*true", text, re.M | re.I)
-    assert re.search(r"^patch\s*=\s*subprocess", text, re.M)
-    assert not re.search(r"^branch\s*=\s*true", text, re.M | re.I)
-    assert re.search(r"^exclude_lines\s*=\s*$", text, re.M)  # emptied
+    assert rc_has(text, r"^parallel\s*=\s*true", re.I)
+    assert rc_has(text, r"^patch\s*=\s*subprocess")
+    assert not rc_has(text, r"^branch\s*=\s*true", re.I)
+    assert rc_has(text, r"^exclude_lines\s*=\s*$")  # emptied
     assert "pragma" not in text
     source = re.search(r"^source\s*=((?:.*\n(?:[ \t]+.*\n?)*))", text, re.M)
     assert set(source[1].split()) >= {"pkg", "top"}  # dir and root module
@@ -233,15 +250,17 @@ def test_rcfile_is_fixed_line_coverage(repo: Repo) -> None:
 
 
 def test_coverage_env_passed_to_tests(repo: Repo) -> None:
+    """The tests get the coverage environment for subprocesses."""
     committed(repo)
-    assert repo.run("--full").returncode == 0
-    rc = re.search(r"--rcfile=(\S+)", cov_calls(repo)[0])[1]
-    (env,) = [c for c in repo.calls("cov-env") if c.startswith("cov-env run")]
+    assert not repo.run("--full").returncode
+    rc = rcfile(repo)
+    env = cov_run_env(repo)
     assert f"START={rc}" in env
     assert f"FILE={repo.root}/{COV_DIR}/" in env
 
 
 def test_project_coverage_config_ignored(repo: Repo) -> None:
+    """Project coverage config is ignored and left untouched."""
     committed(repo)
     config = {
         ".coveragerc": "[run]\nbranch = True\n",
@@ -252,8 +271,8 @@ def test_project_coverage_config_ignored(repo: Repo) -> None:
         repo.write(rel, text)
     repo.write("pyproject.toml",
                "[project]\nname='x'\n[tool.coverage.run]\nbranch = true\n")
-    assert repo.run("--full").returncode == 0
-    rc = re.search(r"--rcfile=(\S+)", cov_calls(repo)[0])[1]
+    assert not repo.run("--full").returncode
+    rc = rcfile(repo)
     assert Path(rc).is_relative_to(repo.root / COV_DIR)
     assert "branch = true" not in Path(rc).read_text().lower()
     for rel, text in config.items():  # and left untouched
@@ -261,23 +280,23 @@ def test_project_coverage_config_ignored(repo: Repo) -> None:
 
 
 def test_old_coverage_folders_pruned(repo: Repo) -> None:
-    import os
-    import time
+    """Coverage folders older than a day are pruned."""
     committed(repo)
     old = repo.write(f"{COV_DIR}/old/data", "x")
     stale = time.time() - 2 * 86400
     os.utime(old.parent, (stale, stale))
-    assert repo.run("--full").returncode == 0
+    assert not repo.run("--full").returncode
     assert not old.parent.exists()
 
 
 # -- other modes and failures ----------------------------------------------
 
 def test_default_mode_runs_no_coverage(repo: Repo) -> None:
+    """Default mode runs no coverage."""
     committed(repo).write("pkg/mod.py", FIVE.replace("x3 = 3", "x3 = 33"))
     canned(repo, {"pkg/mod.py": [3]})
     r = repo.run()
-    assert r.returncode == 0, r.stdout
+    assert not r.returncode, r.stdout
     assert cov_calls(repo) == []
     assert not (repo.root / COV_DIR).exists()
     assert "coverage:" not in r.stdout and "PASSED (full)" not in r.stdout
@@ -286,6 +305,7 @@ def test_default_mode_runs_no_coverage(repo: Repo) -> None:
 
 @pytest.mark.parametrize("sub", ["combine", "json", "report"])
 def test_coverage_failure_is_exit_2(repo: Repo, sub: str) -> None:
+    """A failing coverage step is a tooling failure."""
     committed(repo)
     r = repo.run("--full", STUB_COV_FAIL=sub)
     assert r.returncode == 2, r.stdout
@@ -295,6 +315,7 @@ def test_coverage_failure_is_exit_2(repo: Repo, sub: str) -> None:
 
 
 def test_git_failure_is_exit_2(repo: Repo) -> None:
+    """A failing git is a tooling failure."""
     committed(repo)
     subprocess.run(["rm", "-rf", ".git"], cwd=repo.root, check=True)
     r = repo.run("--full")
@@ -303,6 +324,7 @@ def test_git_failure_is_exit_2(repo: Repo) -> None:
 
 
 def test_test_failure_skips_coverage(repo: Repo) -> None:
+    """A failing test run skips the coverage steps."""
     committed(repo).write("pkg/mod.py", FIVE.replace("x3 = 3", "x3 = 33"))
     canned(repo, {"pkg/mod.py": [3]})
     r = repo.run("--full", STUB_PYTEST_EXIT="1")
@@ -313,6 +335,7 @@ def test_test_failure_skips_coverage(repo: Repo) -> None:
 
 
 def test_test_timeout_skips_coverage(repo: Repo) -> None:
+    """A timed-out test run skips the coverage steps."""
     committed(repo)
     r = repo.run("--full", STUB_SLEEP="5", AGENT_TEST_TIMEOUT="1")
     assert r.returncode == 1, r.stdout
@@ -323,27 +346,16 @@ def test_test_timeout_skips_coverage(repo: Repo) -> None:
 
 # -- review findings (issue/test-split-5-reviewer.md) ------------------------
 
-def failing_git_diff(repo: Repo) -> None:
-    """A git shim on PATH: everything works except `git diff` (exit 128)."""
-    shim = repo.bindir / "git"
-    real = shutil.which("git")
-    shim.write_text(
-        '#!/bin/sh\n'
-        'for a; do [ "$a" != diff ] || { echo "fatal: diff broke" >&2;'
-        ' exit 128; }; done\n'
-        f'exec {real} "$@"\n')
-    shim.chmod(0o755)
-
-
 def test_no_measured_source_skips_coverage(repo: Repo) -> None:
     # Chosen behavior: with no tracked .py outside tests/ and repos/, the
     # tests still run but no coverage is measured (an empty `source` would
     # measure every non-stdlib file); a clear line says so, exit 0.
+    """Without measured source no coverage is run."""
     python_repo(repo)
     repo.write("repos/dep/d.py", "a = 1\n")
     git_commit(repo)
     r = repo.run("--full")
-    assert r.returncode == 0, r.stdout
+    assert not r.returncode, r.stdout
     assert cov_calls(repo) == []
     assert len(repo.calls("pytest")) == 1
     assert "agent-test: PASSED (full)" in r.stdout
@@ -352,6 +364,7 @@ def test_no_measured_source_skips_coverage(repo: Repo) -> None:
 
 
 def test_no_measured_source_still_reports_test_failure(repo: Repo) -> None:
+    """Without measured source a test failure still fails."""
     python_repo(repo)
     git_commit(repo)
     r = repo.run("--full", STUB_PYTEST_EXIT="1")

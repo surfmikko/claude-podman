@@ -56,8 +56,9 @@ def install_python(repo: Repo, body: str) -> None:
         + "EOF\nchmod +x .claude-data/opt/venv/bin/python\n" + CQA_INSTALL)
 
 
-@pytest.fixture
-def stub(tmp_path: Path) -> Repo:
+@pytest.fixture(name="stub")
+def stub_fixture(tmp_path: Path) -> Repo:
+    """A repo whose venv python is the stub."""
     if not (SRC / "agent-lint-python").exists():
         pytest.fail("agent-lint-python does not exist yet")
     repo = Repo(tmp_path)
@@ -66,6 +67,7 @@ def stub(tmp_path: Path) -> Repo:
 
 
 def real_python() -> str:
+    """A python with radon, bandit, pylint and vulture, or ""."""
     cands = [os.environ.get("AGENT_LINT_REAL_PYTHON"),
              str(SRC.parents[3] / ".claude-data/opt/venv/bin/python"),
              sys.executable]
@@ -73,16 +75,17 @@ def real_python() -> str:
         try:
             probe = subprocess.run(
                 [cand, "-c", "import " + ",".join(TOOLS)],
-                capture_output=True)
+                capture_output=True, check=False)
         except OSError:  # candidate missing (e.g. sandbox venv on the host)
             continue
-        if probe.returncode == 0:
+        if not probe.returncode:
             return cand
     return ""
 
 
-@pytest.fixture
-def real(tmp_path: Path) -> Repo:
+@pytest.fixture(name="real")
+def real_fixture(tmp_path: Path) -> Repo:
+    """A repo whose venv python wraps the real tools."""
     if not (SRC / "agent-lint-python").exists():
         pytest.fail("agent-lint-python does not exist yet")
     python = real_python()
@@ -94,20 +97,42 @@ def real(tmp_path: Path) -> Repo:
 
 
 def of(found: list, tool: str) -> list:
+    """The findings of one tool."""
     return [f for f in found if f["tool"] == tool]
 
 
 def modules(repo: Repo) -> list:
+    """The `-m` modules the venv python was run with."""
     return [c[1] for c in repo.all_calls() if c[0] == "-m"]
 
 
 def args_of(repo: Repo, module: str) -> list:
+    """The venv python calls running `-m module`."""
     return [c for c in repo.all_calls() if c[:2] == ["-m", module]]
+
+
+def flag_values(call: list, flag: str) -> list:
+    """The values given to `flag` (as `flag value` or `flag=value`)."""
+    return [a.split("=", 1)[1] if a.startswith(flag + "=")
+            else call[call.index(a) + 1] for a in call
+            if a == flag or a.startswith(flag + "=")]
+
+
+def assert_config_is_empty(repo: Repo, value: str, must_exist: bool) -> None:
+    """The config file `value` is shipped (outside the repo), no settings."""
+    path = Path(value)
+    if not path.is_absolute():
+        path = repo.root / path
+    assert path.parent != repo.root
+    if must_exist or path.exists():
+        lines = [ln.strip() for ln in path.read_text().splitlines()]
+        assert not [ln for ln in lines if ln and ln[0] not in "#;"]
 
 
 # -- findings mapped (stub output) -------------------------------------------
 
 def test_radon_reports_only_complexity_over_10(stub):
+    """Radon reports only complexity over 10."""
     stub.write("a.py")
     out = json.dumps({"a.py": [
         {"type": "function", "name": "ten", "lineno": 1, "col_offset": 0,
@@ -122,6 +147,7 @@ def test_radon_reports_only_complexity_over_10(stub):
 
 
 def test_radon_runs_with_cc_json(stub):
+    """Radon runs with cc json."""
     stub.write("a.py")
     findings(stub.run("a.py"))
     (call,) = args_of(stub, "radon")
@@ -129,6 +155,7 @@ def test_radon_runs_with_cc_json(stub):
 
 
 def test_bandit_medium_and_high_mapped_low_dropped(stub):
+    """Bandit medium and high mapped low dropped."""
     stub.write("a.py")
     res = [{"filename": "a.py", "line_number": n, "issue_severity": sev,
             "issue_confidence": conf, "test_id": tid, "issue_text": text}
@@ -144,6 +171,7 @@ def test_bandit_medium_and_high_mapped_low_dropped(stub):
 
 
 def test_bandit_b101_is_not_reported(stub):
+    """Bandit b101 is not reported."""
     stub.write("a.py")
     res = [{"filename": "a.py", "line_number": 2, "issue_severity": "HIGH",
             "issue_confidence": "HIGH", "test_id": "B101",
@@ -153,6 +181,7 @@ def test_bandit_b101_is_not_reported(stub):
 
 
 def test_bandit_runs_json_and_skips_b101_and_ignores_config(stub):
+    """Bandit runs json and skips b101 and ignores config."""
     stub.write("a.py")
     stub.write(".bandit", "[bandit]\nskips: B602\n")
     stub.write("pyproject.toml", "[tool.bandit]\nskips = ['B602']\n")
@@ -166,6 +195,7 @@ def test_bandit_runs_json_and_skips_b101_and_ignores_config(stub):
 
 
 def test_pylint_findings_mapped(stub):
+    """Pylint findings mapped."""
     stub.write("a.py")
     out = json.dumps([{"type": "convention", "path": "a.py", "line": 3,
                        "column": 0, "symbol": "line-too-long",
@@ -179,6 +209,7 @@ def test_pylint_findings_mapped(stub):
 
 
 def test_pylint_flags_enable_all_80_cols_no_import_errors(stub):
+    """Pylint flags enable all 80 cols no import errors."""
     stub.write("a.py")
     findings(stub.run("a.py"))
     (call,) = args_of(stub, "pylint")
@@ -193,6 +224,7 @@ def test_pylint_flags_enable_all_80_cols_no_import_errors(stub):
 @pytest.mark.parametrize("tool,flag", [("pylint", "--rcfile"),
                                        ("vulture", "--config")])
 def test_config_file_is_shipped_and_empty_not_the_projects(stub, tool, flag):
+    """Config file is shipped and empty not the projects."""
     stub.write("a.py")
     stub.write("pylintrc", "[MASTER]\ndisable=all\n")
     stub.write("setup.cfg", "[pylint]\ndisable=all\n")
@@ -200,20 +232,13 @@ def test_config_file_is_shipped_and_empty_not_the_projects(stub, tool, flag):
     stub.write("pyproject.toml", "[tool.vulture]\nignore_names=['x']\n")
     findings(stub.run("a.py", "--full"))
     (call,) = args_of(stub, tool)
-    given = [a.split("=", 1)[1] if a.startswith(flag + "=")
-             else call[call.index(a) + 1] for a in call
-             if a == flag or a.startswith(flag + "=")]
+    given = flag_values(call, flag)
     assert len(given) == 1
-    path = Path(given[0])
-    if not path.is_absolute():
-        path = stub.root / path
-    assert path.parent != stub.root
-    if path.exists():
-        lines = [ln.strip() for ln in path.read_text().splitlines()]
-        assert not [ln for ln in lines if ln and ln[0] not in "#;"]
+    assert_config_is_empty(stub, given[0], must_exist=False)
 
 
 def test_vulture_findings_mapped_and_exit_3_is_not_failure(stub):
+    """Vulture findings mapped and exit 3 is not failure."""
     stub.write("a.py")
     stub.write("b.py")
     out = ("a.py:3: unused variable '_x' (60% confidence)\n"
@@ -226,6 +251,7 @@ def test_vulture_findings_mapped_and_exit_3_is_not_failure(stub):
 
 
 def test_vulture_post_filter_keeps_private_60_drops_public_60(stub):
+    """Vulture post filter keeps private 60 drops public 60."""
     stub.write("a.py")
     out = ("a.py:1: unused function 'public' (60% confidence)\n"
            "a.py:2: unused function '_private' (60% confidence)\n"
@@ -239,6 +265,7 @@ def test_vulture_post_filter_keeps_private_60_drops_public_60(stub):
 # -- tool set per mode ---------------------------------------------------------
 
 def test_fast_mode_runs_radon_bandit_pylint_but_not_vulture(stub):
+    """Fast mode runs radon bandit pylint but not vulture."""
     stub.write("a.py")
     findings(stub.run("a.py"))
     assert {"radon", "bandit", "pylint", "pyflakes"} <= set(modules(stub))
@@ -246,28 +273,32 @@ def test_fast_mode_runs_radon_bandit_pylint_but_not_vulture(stub):
 
 
 def test_fast_mode_vulture_output_would_not_appear(stub):
+    """Fast mode vulture output would not appear."""
     stub.write("a.py")
     out = "a.py:2: unused function '_p' (60% confidence)"
     assert not of(findings(stub.run("a.py", STUB_VULTURE=out)), "vulture")
 
 
 def test_full_mode_runs_all_tools(stub):
+    """Full mode runs all tools."""
     stub.write("a.py")
     findings(stub.run("a.py", "--full"))
     assert {"radon", "bandit", "pylint", "vulture"} <= set(modules(stub))
 
 
 def test_vulture_is_one_unchunked_run_over_all_files(stub):
+    """Vulture is one unchunked run over all files."""
     names = [stub.write(f"d/{i:05d}_{'x' * 150}.py", "")
              for i in range(2000)]  # ~330 KB, over the chunk budget
     proc = stub.run(*names, "--full")
-    assert proc.returncode == 0, proc.stdout[-300:] + proc.stderr[-300:]
+    assert not proc.returncode, proc.stdout[-300:] + proc.stderr[-300:]
     calls = args_of(stub, "vulture")
     assert len(calls) == 1
     assert set(names) <= set(calls[0])
 
 
 def test_tool_failure_is_exit_2_not_findings(stub):
+    """Tool failure is exit 2 not findings."""
     stub.write("a.py")
     install_python(stub, STUB_PYTHON.replace("code=3", "code=2"))
     proc = stub.run("a.py", "--full",
@@ -278,6 +309,7 @@ def test_tool_failure_is_exit_2_not_findings(stub):
 # -- semantics with the real tools ---------------------------------------------
 
 def test_real_bandit_skips_b101_reports_high_not_low_ignores_nosec(real):
+    """Real bandit skips b101 reports high not low ignores nosec."""
     real.write("a.py",
                "import subprocess\n"            # B404 low
                "def f(cmd):\n"
@@ -289,18 +321,21 @@ def test_real_bandit_skips_b101_reports_high_not_low_ignores_nosec(real):
 
 
 def branchy(name: str, ifs: int) -> str:
+    """A function with `ifs` if statements."""
     body = "".join(f"    if x == {i}:\n        return {i}\n"
                    for i in range(ifs))
     return f"def {name}(x):\n{body}    return -1\n"
 
 
 def test_real_radon_complexity_boundary(real):
+    """Real radon complexity boundary."""
     real.write("a.py", branchy("nine", 9) + "\n\n" + branchy("ten", 10))
     found = of(findings(real.run("a.py")), "radon")
     assert [f["line"] for f in found] == [23]  # complexity 10 ok, 11 not
 
 
 def test_real_pylint_line_length_81_reported_80_not(real):
+    """Real pylint line length 81 reported 80 not."""
     real.write("a.py", '"""Doc."""\n'
                + "# " + "a" * 78 + "\n"       # 80 chars
                + "# " + "b" * 79 + "\n")      # 81 chars
@@ -310,6 +345,7 @@ def test_real_pylint_line_length_81_reported_80_not(real):
 
 
 def test_real_pylint_import_errors_are_off(real):
+    """Real pylint import errors are off."""
     real.write("a.py", '"""Doc."""\nimport no_such_module_xyz\n'
                "from no_such_pkg_xyz import thing\n\n\nprint(thing)\n"
                "print(no_such_module_xyz)\n")
@@ -319,12 +355,14 @@ def test_real_pylint_import_errors_are_off(real):
 
 
 def vulture(real: Repo, files: dict) -> list:
+    """Write `files`, lint them with --full and keep the vulture findings."""
     for name, text in files.items():
         real.write(name, text)
     return of(findings(real.run(*files, "--full")), "vulture")
 
 
 def test_real_vulture_function_used_only_from_tests_not_flagged(real):
+    """Real vulture function used only from tests not flagged."""
     found = vulture(real, {
         "pkg/mod.py": "def _helper():\n    pass\n\n\n"
                       "def _dead():\n    pass\n",
@@ -342,6 +380,7 @@ UNREACHABLE = ("a.py:3: unreachable code after 'return' (100% confidence)\n"
 
 
 def test_vulture_unreachable_and_unsatisfiable_100_are_kept(stub):
+    """Vulture unreachable and unsatisfiable 100 are kept."""
     stub.write("a.py")
     found = of(findings(stub.run("a.py", "--full", STUB_VULTURE=UNREACHABLE)),
                "vulture")
@@ -351,6 +390,7 @@ def test_vulture_unreachable_and_unsatisfiable_100_are_kept(stub):
 
 
 def test_radon_project_config_is_not_read_stub(stub):
+    """Radon project config is not read stub."""
     stub.write("a.py")
     install_python(stub, STUB_PYTHON.replace(
         'echo "CALL', 'echo "RADON_CFG=$RADON_CFG" >> "$STUB_LOG"\necho "CALL'))
@@ -358,12 +398,8 @@ def test_radon_project_config_is_not_read_stub(stub):
     findings(stub.run("a.py"))
     cfgs = [ln.split("=", 1)[1] for ln in stub.stub_log.read_text()
             .splitlines() if ln.startswith("RADON_CFG=")]
-    path = Path(cfgs[-1])
-    if not path.is_absolute():
-        path = stub.root / path
-    assert cfgs[-1] and path.parent != stub.root
-    lines = [ln.strip() for ln in path.read_text().splitlines()]
-    assert not [ln for ln in lines if ln and ln[0] not in "#;"]
+    assert cfgs[-1]
+    assert_config_is_empty(stub, cfgs[-1], must_exist=True)
 
 
 NOISE = STUB_PYTHON.replace(

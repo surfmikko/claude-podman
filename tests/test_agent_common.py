@@ -35,7 +35,6 @@ exactly this):
         stamp. (agent_common.py itself is an implicit input.)
     ctx.use_venv(): ctx.env["VIRTUAL_ENV"] = venv, venv/bin first in PATH.
 """
-import importlib.util
 import os
 import subprocess
 import sys
@@ -44,56 +43,53 @@ from pathlib import Path
 
 import pytest
 
-sys.dont_write_bytecode = True  # keep __pycache__ out of rootfs/
+from agent_helpers import MODULE, load_agent_common
 
-MODULE = (
-    Path(__file__).resolve().parent.parent
-    / "claude_podman/rootfs/opt/agent-test/agent_common.py"
-)
 DAY = 86400
 
 
-def common():
-    """Import agent_common.py; fail with a clear message if missing."""
-    if not MODULE.exists():
-        pytest.fail(f"{MODULE} does not exist yet")
-    spec = importlib.util.spec_from_file_location("agent_common", MODULE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def make_ctx(root: Path, tool: str = "test", **kwargs):
+    """A Context for `tool` rooted at `root` (created if missing)."""
     root.mkdir(parents=True, exist_ok=True)
-    return common().Context(tool, root, **kwargs)
+    return load_agent_common().Context(tool, root, **kwargs)
+
+
+@pytest.fixture(name="ctx")
+def ctx_fixture(tmp_path: Path):
+    """A test-tool Context rooted at the temp path."""
+    return make_ctx(tmp_path)
 
 
 def age(path: Path, seconds: float) -> Path:
+    """Set path's mtime `seconds` into the past."""
     when = time.time() - seconds
     os.utime(path, (when, when))
     return path
 
 
 def touch(path: Path, seconds: float = 0, text: str = "x") -> Path:
+    """Write `text` to path (creating parents) and age it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return age(path, seconds)
 
 
 def test_import_does_no_work(tmp_path: Path) -> None:
+    """Import does no work."""
     if not MODULE.exists():
         pytest.fail(f"{MODULE} does not exist yet")
     r = subprocess.run(
         [sys.executable, "-I", "-c",
          f"import sys; sys.path.insert(0, {str(MODULE.parent)!r});"
          " sys.dont_write_bytecode = True; import agent_common"],
-        cwd=tmp_path, capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout == ""
-    assert list(tmp_path.iterdir()) == []
+        cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert not r.returncode, r.stderr
+    assert not r.stdout
+    assert not list(tmp_path.iterdir())
 
 
 def test_paths_and_timestamped_log_name(tmp_path: Path) -> None:
+    """Paths and timestamped log name."""
     ctx = make_ctx(tmp_path, "lint")
     assert ctx.data == tmp_path / ".claude-data"
     assert ctx.venv == tmp_path / ".claude-data/opt/venv"
@@ -104,16 +100,16 @@ def test_paths_and_timestamped_log_name(tmp_path: Path) -> None:
     assert len(ctx.log.name.split("-")[3]) == 6  # HHMMSS
 
 
-def test_setup_creates_dirs_and_gitignore(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_setup_creates_dirs_and_gitignore(ctx) -> None:
+    """Setup creates dirs and gitignore."""
     ctx.setup()
     assert (ctx.data / "var/log").is_dir()
     assert (ctx.data / "opt").is_dir()
     assert (ctx.data / ".gitignore").read_text() == "*\n"
 
 
-def test_prune_deletes_only_logs_older_than_a_day(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_prune_deletes_only_logs_older_than_a_day(ctx) -> None:
+    """Prune deletes only logs older than a day."""
     log = ctx.data / "var/log"
     old_test = touch(log / "agent-test-20200101-000000-1.log", DAY + 3600)
     old_lint = touch(log / "agent-lint-20200101-000000-1.log", 5 * DAY)
@@ -126,8 +122,8 @@ def test_prune_deletes_only_logs_older_than_a_day(tmp_path: Path) -> None:
     assert fresh_lint.exists()
 
 
-def test_prune_leaves_other_files_alone(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_prune_leaves_other_files_alone(ctx) -> None:
+    """Prune leaves other files alone."""
     other_log = touch(ctx.data / "var/log/other-tool.log", 9 * DAY)
     notes = touch(ctx.data / "var/log/notes.txt", 9 * DAY)
     report = touch(ctx.data / "var/report/review.md", 9 * DAY)
@@ -136,8 +132,8 @@ def test_prune_leaves_other_files_alone(tmp_path: Path) -> None:
     assert all(p.exists() for p in (other_log, notes, report, backup))
 
 
-def test_prune_coverage_run_folders(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_prune_coverage_run_folders(ctx) -> None:
+    """Prune coverage run folders."""
     cov = ctx.data / "var/coverage"
     old = cov / "20200101-000000-1"
     touch(old / ".coverage.x", 2 * DAY)
@@ -148,8 +144,8 @@ def test_prune_coverage_run_folders(tmp_path: Path) -> None:
     assert fresh.exists()
 
 
-def test_venv_is_never_pruned_or_recreated(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_venv_is_never_pruned_or_recreated(ctx) -> None:
+    """Venv is never pruned or recreated."""
     opt = ctx.data / "opt"
     files = [
         touch(ctx.venv / "bin/python", 30 * DAY),
@@ -164,9 +160,9 @@ def test_venv_is_never_pruned_or_recreated(tmp_path: Path) -> None:
 
 
 def test_die_prints_log_path_relative_to_root(
-    tmp_path: Path, capsys: pytest.CaptureFixture
+    ctx, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    ctx = make_ctx(tmp_path)
+    """Die prints log path relative to root."""
     ctx.setup()
     ctx.log.write_text("hello\n")
     with pytest.raises(SystemExit) as exc:
@@ -177,8 +173,11 @@ def test_die_prints_log_path_relative_to_root(
     assert str(tmp_path) not in out
 
 
-def test_say_cuts_long_lines_to_200(capsys: pytest.CaptureFixture) -> None:
-    ctx = make_ctx(Path("/tmp/agent-common-unused-root"))
+def test_say_cuts_long_lines_to_200(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Say cuts long lines to 200."""
+    ctx = make_ctx(tmp_path)
     ctx.say("a" * 500 + "\n" + "b" * 200 + "\nshort")
     lines = capsys.readouterr().out.splitlines()
     assert len(lines[0]) == 200
@@ -212,9 +211,9 @@ sys.exit(1)
 
 
 def test_failure_output_is_filtered_but_log_has_everything(
-    tmp_path: Path, capsys: pytest.CaptureFixture
+    ctx, capsys: pytest.CaptureFixture
 ) -> None:
-    ctx = make_ctx(tmp_path)
+    """Failure output is filtered but log has everything."""
     ctx.setup()
     with pytest.raises(SystemExit) as exc:
         ctx.run([sys.executable, "-c", NOISY])
@@ -233,9 +232,9 @@ def test_failure_output_is_filtered_but_log_has_everything(
 
 
 def test_failure_output_is_capped_at_50_lines(
-    tmp_path: Path, capsys: pytest.CaptureFixture
+    ctx, capsys: pytest.CaptureFixture
 ) -> None:
-    ctx = make_ctx(tmp_path)
+    """Failure output is capped at 50 lines."""
     ctx.setup()
     script = ("import sys\n"
               "for i in range(200): print(f'finding {i}')\nsys.exit(1)")
@@ -250,9 +249,9 @@ def test_failure_output_is_capped_at_50_lines(
 
 
 def test_run_exit_code_and_fail_code(
-    tmp_path: Path, capsys: pytest.CaptureFixture
+    ctx, capsys: pytest.CaptureFixture
 ) -> None:
-    ctx = make_ctx(tmp_path)
+    """Run exit code and fail code."""
     ctx.setup()
     ctx.run(["true"])  # success: returns
     with pytest.raises(SystemExit) as exc:
@@ -265,6 +264,7 @@ def test_run_exit_code_and_fail_code(
 def test_run_timeout_kills_group_and_hints(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
+    """Run timeout kills group and hints."""
     ctx = make_ctx(tmp_path, timeout=1)
     ctx.setup()
     marker = tmp_path / "child-survived"
@@ -283,16 +283,18 @@ def test_run_timeout_kills_group_and_hints(
     assert not marker.exists()
 
 
-def test_run_missing_command_uses_fail_code(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_run_missing_command_uses_fail_code(ctx) -> None:
+    """Run missing command uses fail code."""
     ctx.setup()
     with pytest.raises(SystemExit) as exc:
         ctx.run(["/nonexistent/tool"], fail=2)
     assert exc.value.code == 2
 
 
-def test_provision_once_builds_once_until_input_newer(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_provision_once_builds_once_until_input_newer(
+    ctx, tmp_path: Path
+) -> None:
+    """Provision once builds once until input newer."""
     ctx.setup()
     ctx.venv.mkdir(parents=True)
     dep = touch(tmp_path / "requirements.txt", 100)
@@ -305,8 +307,8 @@ def test_provision_once_builds_once_until_input_newer(tmp_path: Path) -> None:
     assert calls == [1, 3]
 
 
-def test_provision_once_stamp_name_per_caller(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_provision_once_stamp_name_per_caller(ctx) -> None:
+    """Provision once stamp name per caller."""
     ctx.setup()
     ctx.venv.mkdir(parents=True)
     calls = []
@@ -320,8 +322,8 @@ def test_provision_once_stamp_name_per_caller(tmp_path: Path) -> None:
     assert (ctx.venv / ".lint-provisioned").exists()
 
 
-def test_provision_once_build_failure_leaves_no_stamp(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_provision_once_build_failure_leaves_no_stamp(ctx) -> None:
+    """Provision once build failure leaves no stamp."""
     ctx.setup()
     ctx.venv.mkdir(parents=True)
 
@@ -333,8 +335,8 @@ def test_provision_once_build_failure_leaves_no_stamp(tmp_path: Path) -> None:
     assert not (ctx.venv / ".provisioned").exists()
 
 
-def test_use_venv_sets_env_not_process_env(tmp_path: Path) -> None:
-    ctx = make_ctx(tmp_path)
+def test_use_venv_sets_env_not_process_env(ctx) -> None:
+    """Use venv sets env not process env."""
     ctx.use_venv()
     assert ctx.env["VIRTUAL_ENV"] == str(ctx.venv)
     assert ctx.env["PATH"].split(":")[0] == str(ctx.venv / "bin")

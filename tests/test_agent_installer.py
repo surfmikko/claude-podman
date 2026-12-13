@@ -11,18 +11,29 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
+from agent_helpers import LAUNCHER, git
+
+class Installer(NamedTuple):
+    """What a test needs to know about one installer."""
+
+    packages: list
+    dropped: str
+    mixed_case: str
+
+
 INSTALLERS = {
-    "agent-lint-python": (
+    "agent-lint-python": Installer(
         ["pyflakes", "pylint", "radon", "bandit", "vulture",
          "code-quality-analyzer"],
         "radon",
         "PyFlakes\nPylint\nRadon\nBandit\nVulture\n"
         "Code_Quality.Analyzer\n",
     ),
-    "agent-test-python": (
+    "agent-test-python": Installer(
         ["coverage", "pytest-reportlog"],
         "coverage",
         "Coverage\nPytest_ReportLog\n",
@@ -66,35 +77,52 @@ printf '#!/bin/sh\\nexec "%s" pip "$@"\\n' "$3/bin/pip-stub" \\
     > "$3/bin/pip"
 chmod +x "$3/bin/pip-stub" "$3/bin/pip-py" "$3/bin/python" "$3/bin/pip"
 """
-LAUNCHER = (
-    "import runpy, sys; sys.executable = sys.argv[1];"
-    " sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0],"
-    " run_name='__main__')"
-)
-
-
 class Repo:
+    """A temp git repo plus stub base Python and pip logs for one installer."""
+
     def __init__(self, root: Path, tmp: Path, name: str) -> None:
-        self.script = (
-            Path(__file__).resolve().parent.parent
-            / "claude_podman/rootfs/opt/installer" / name
-        )
-        self.packages, self.dropped, self.mixed_case = INSTALLERS[name]
         self.root = root
-        self.log = tmp / "stub.log"
-        self.db = tmp / "stub.db"
-        self.base = tmp / "base-python"
+        self.tmp = tmp
+        self.name = name
+        self.spec = INSTALLERS[name]
         self.base.write_text(BASE_PYTHON)
         self.base.chmod(0o755)
         self.log.touch()
-        self.home = tmp / "home"
         self.home.mkdir()
 
     @property
+    def script(self) -> Path:
+        """The installer script under test."""
+        return (Path(__file__).resolve().parent.parent
+                / "claude_podman/rootfs/opt/installer" / self.name)
+
+    @property
+    def log(self) -> Path:
+        """The stub call log."""
+        return self.tmp / "stub.log"
+
+    @property
+    def db(self) -> Path:
+        """The stub package database."""
+        return self.tmp / "stub.db"
+
+    @property
+    def base(self) -> Path:
+        """The stub base Python."""
+        return self.tmp / "base-python"
+
+    @property
+    def home(self) -> Path:
+        """The HOME the installer runs with."""
+        return self.tmp / "home"
+
+    @property
     def venv(self) -> Path:
+        """The shared venv the installer creates."""
         return self.root / ".claude-data/opt/venv"
 
     def run(self, **env: str) -> subprocess.CompletedProcess:
+        """Run the installer script through the stub launcher."""
         full = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(self.home),
@@ -113,6 +141,7 @@ class Repo:
         )
 
     def calls(self) -> list:
+        """Every logged call."""
         return self.log.read_text().splitlines()
 
     def installs(self) -> list:
@@ -120,40 +149,47 @@ class Repo:
         return [c for c in self.calls() if " install" in c]
 
     def installed(self) -> set:
+        """Packages in the stub database."""
         text = self.db.read_text() if self.db.exists() else ""
         return set(text.split())
 
 
 @pytest.fixture(name="repo", params=list(INSTALLERS))
 def repo_fixture(request: pytest.FixtureRequest, tmp_path: Path) -> Repo:
+    """A Repo for each installer."""
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    git(root, "init", "-q")
     return Repo(root, tmp_path, request.param)
 
 
 def test_installer_script_exists_and_is_executable(repo: Repo) -> None:
+    """Installer script exists and is executable."""
     assert repo.script.is_file()
     assert os.access(repo.script, os.X_OK)
 
 
 def test_first_run_succeeds(repo: Repo) -> None:
+    """First run succeeds."""
     result = repo.run()
-    assert result.returncode == 0, result.stderr
+    assert not result.returncode, result.stderr
 
 
 def test_creates_shared_venv_with_base_python(repo: Repo) -> None:
+    """Creates shared venv with base python."""
     repo.run()
     assert f"base-python -m venv {repo.venv}" in repo.calls()
     assert (repo.venv / "bin").is_dir()
 
 
 def test_installs_the_full_package_list(repo: Repo) -> None:
+    """Installs the full package list."""
     repo.run()
-    assert repo.installed() == set(repo.packages)
+    assert repo.installed() == set(repo.spec.packages)
 
 
 def test_installs_into_the_venv_not_the_base_python(repo: Repo) -> None:
+    """Installs into the venv not the base python."""
     repo.run()
     installs = repo.installs()
     assert installs
@@ -166,11 +202,12 @@ def test_installs_into_the_venv_not_the_base_python(repo: Repo) -> None:
 
 
 def test_second_run_does_nothing(repo: Repo) -> None:
+    """Second run does nothing."""
     repo.run()
     before = repo.calls()
     installs = len(repo.installs())
     result = repo.run()
-    assert result.returncode == 0, result.stderr
+    assert not result.returncode, result.stderr
     assert len(repo.installs()) == installs
     assert not [
         c for c in repo.calls()[len(before):] if c.startswith("base-python")
@@ -178,6 +215,7 @@ def test_second_run_does_nothing(repo: Repo) -> None:
 
 
 def test_existing_venv_is_not_recreated(repo: Repo) -> None:
+    """Existing venv is not recreated."""
     repo.run()
     repo.run()
     venv_calls = [c for c in repo.calls() if "-m venv" in c]
@@ -185,18 +223,19 @@ def test_existing_venv_is_not_recreated(repo: Repo) -> None:
 
 
 def test_missing_package_is_installed_again(repo: Repo) -> None:
+    """Missing package is installed again."""
     repo.run()
-    repo.db.write_text(
-        "\n".join(p for p in repo.packages if p != repo.dropped) + "\n"
-    )
+    kept = [p for p in repo.spec.packages if p != repo.spec.dropped]
+    repo.db.write_text("\n".join(kept) + "\n")
     before = len(repo.installs())
     result = repo.run()
-    assert result.returncode == 0, result.stderr
+    assert not result.returncode, result.stderr
     assert len(repo.installs()) > before
-    assert repo.dropped in repo.installed()
+    assert repo.spec.dropped in repo.installed()
 
 
 def test_host_venv_is_never_touched(repo: Repo) -> None:
+    """Host venv is never touched."""
     host = repo.root / "venv"
     (host / "bin").mkdir(parents=True)
     marker = host / "marker"
@@ -210,32 +249,36 @@ def test_host_venv_is_never_touched(repo: Repo) -> None:
 
 
 def test_venv_creation_failure_is_nonzero(repo: Repo) -> None:
+    """Venv creation failure is nonzero."""
     result = repo.run(STUB_VENV_EXIT="1")
     assert f"base-python -m venv {repo.venv}" in repo.calls()
-    assert result.returncode != 0
+    assert result.returncode
     assert repo.installed() == set()
 
 
 def test_pip_failure_is_nonzero(repo: Repo) -> None:
+    """Pip failure is nonzero."""
     result = repo.run(STUB_PIP_EXIT="1")
     assert repo.installs()  # it tried to install
-    assert result.returncode != 0
+    assert result.returncode
 
 
 def test_venv_dir_without_python_is_recreated(repo: Repo) -> None:
+    """Venv dir without python is recreated."""
     (repo.venv / "bin").mkdir(parents=True)  # interrupted earlier creation
     result = repo.run()
-    assert result.returncode == 0, result.stderr
+    assert not result.returncode, result.stderr
     assert f"base-python -m venv {repo.venv}" in repo.calls()
     assert (repo.venv / "bin/python").exists()
-    assert repo.installed() == set(repo.packages)
+    assert repo.installed() == set(repo.spec.packages)
 
 
 def test_package_names_are_normalised_when_checking(repo: Repo) -> None:
+    """Package names are normalised when checking."""
     repo.run()
     # pip may report the same distributions with other case/separators.
-    repo.db.write_text(repo.mixed_case)
+    repo.db.write_text(repo.spec.mixed_case)
     before = len(repo.installs())
     result = repo.run()
-    assert result.returncode == 0, result.stderr
+    assert not result.returncode, result.stderr
     assert len(repo.installs()) == before

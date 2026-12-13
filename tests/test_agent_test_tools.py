@@ -10,34 +10,24 @@ from typing import Optional
 
 import pytest
 
-import test_agent_test as base
-from test_agent_test import (  # noqa: F401  (repo is a fixture)
-    SSH_REQ, Repo, python_repo, repo, seen,
+from agent_test_stub import (
+    DIR, SSH_REQ, Repo, git_commit, make_repo, python_repo, repo_fixture,
+    run_tool, seen,
 )
 
-DIR = base.SCRIPT.parent
+__all__ = ["repo_fixture"]  # the `repo` fixture
+
 TOOLS = ["agent-test", "agent-test-make", "agent-test-python"]
-
-
-def run_tool(monkeypatch: pytest.MonkeyPatch, repo: Repo, tool: Optional[str],
-             *args: str, **env: str):
-    """Run `tool` (None: the dispatcher) in the repo."""
-    # Repo.run launches repo.script (the copy next to the stub installer),
-    # so point it at the requested tool.
-    repo.script = repo.script.parent / (tool or "agent-test")
-    return repo.run(*args, **env)
-
-
-def make_repo(repo: Repo) -> None:
-    repo.write("Makefile", "test:\n\ttrue\n")
 
 
 @pytest.mark.parametrize("tool", TOOLS)
 def test_tool_scripts_exist(tool: str) -> None:
+    """Each tool script is installed next to the dispatcher."""
     assert (DIR / tool).is_file()
 
 
 def test_dispatcher_has_no_tool_code() -> None:
+    """The dispatcher only dispatches."""
     text = (DIR / "agent-test").read_text()
     assert "def make_test" not in text
     assert "def python_test" not in text
@@ -46,14 +36,16 @@ def test_dispatcher_has_no_tool_code() -> None:
 # -- dispatch order --------------------------------------------------------
 
 def test_make_beats_python(repo: Repo) -> None:
+    """A Makefile wins over Python files."""
     make_repo(repo)
     python_repo(repo)
-    assert repo.run().returncode == 0
+    assert not repo.run().returncode
     assert repo.calls("make") == ["make test"]
     assert repo.calls("pytest") == []
 
 
 def test_nothing_to_run_exit_2_and_no_tool_called(repo: Repo) -> None:
+    """An empty repo is exit 2 and runs no tool."""
     r = repo.run()
     assert r.returncode == 2
     assert "NOTHING TO RUN" in r.stdout
@@ -63,10 +55,11 @@ def test_nothing_to_run_exit_2_and_no_tool_called(repo: Repo) -> None:
 # -- dispatcher passes args and result through the tool --------------------
 
 def test_dispatcher_passes_args_and_full(repo: Repo) -> None:
+    """The dispatcher passes --full and the pytest args on."""
     python_repo(repo)
     repo.write("pkg/mod.py")  # measured source, else coverage is skipped
-    base.git_commit(repo)
-    assert repo.run("--full", "-k", "foo").returncode == 0
+    git_commit(repo)
+    assert not repo.run("--full", "-k", "foo").returncode
     (call,) = [c for c in repo.calls("venv-python")
                if " -m coverage run " in c]
     assert "--sw" not in call
@@ -74,115 +67,107 @@ def test_dispatcher_passes_args_and_full(repo: Repo) -> None:
 
 
 def test_dispatcher_propagates_tool_exit_code(repo: Repo) -> None:
+    """The tool exit code is the dispatcher exit code."""
     python_repo(repo)
     assert repo.run(STUB_PYTEST_EXIT="1").returncode == 1
 
 
 def test_dispatcher_runs_tool_in_process_one_log(repo: Repo) -> None:
+    """Dispatcher and tool write one log."""
     make_repo(repo)
-    assert repo.run().returncode == 0
+    assert not repo.run().returncode
     logs = list((repo.root / ".claude-data/var/log").glob("agent-test-*"))
     assert len(logs) == 1
 
 
 # -- each tool run directly: same args, same result ------------------------
 
-def test_make_tool_direct_matches_dispatcher(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_make_tool_direct_matches_dispatcher(repo: Repo) -> None:
+    """The make tool run directly behaves like the dispatcher."""
     make_repo(repo)
-    r = run_tool(monkeypatch, repo, "agent-test-make", "--full")
-    assert r.returncode == 0, r.stdout
+    r = run_tool(repo, "agent-test-make", "--full")
+    assert not r.returncode, r.stdout
     assert repo.calls("make") == ["make test"]
     assert (repo.root / ".claude-data/.gitignore").read_text() == "*\n"
 
 
-def test_make_tool_direct_failure_exit_1(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_make_tool_direct_failure_exit_1(repo: Repo) -> None:
+    """The make tool run directly fails with exit 1."""
     make_repo(repo)
-    r = run_tool(monkeypatch, repo, "agent-test-make", STUB_MAKE_EXIT="2")
+    r = run_tool(repo, "agent-test-make", STUB_MAKE_EXIT="2")
     assert r.returncode == 1
     assert "FAILED" in r.stdout
 
 
-def test_python_tool_direct_matches_dispatcher(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_python_tool_direct_matches_dispatcher(repo: Repo) -> None:
+    """The python tool run directly behaves like the dispatcher."""
     python_repo(repo)
-    r = run_tool(monkeypatch, repo, "agent-test-python", "-k", "foo")
-    assert r.returncode == 0, r.stdout
+    r = run_tool(repo, "agent-test-python", "-k", "foo")
+    assert not r.returncode, r.stdout
     (call,) = repo.calls("pytest")
     assert "--sw" in call and call.endswith("tests -k foo")
     assert repo.venv.is_dir()
 
 
-def test_python_tool_direct_full_has_no_stepwise(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_python_tool_direct_full_has_no_stepwise(repo: Repo) -> None:
+    """The python tool with --full runs without stepwise."""
     python_repo(repo)
     repo.write("pkg/mod.py")  # measured source, else coverage is skipped
-    base.git_commit(repo)
-    r = run_tool(monkeypatch, repo, "agent-test-python", "--full")
-    assert r.returncode == 0, r.stdout
+    git_commit(repo)
+    r = run_tool(repo, "agent-test-python", "--full")
+    assert not r.returncode, r.stdout
     (call,) = [c for c in repo.calls("venv-python")
                if " -m coverage run " in c]
     assert "--sw" not in call
 
 
-def test_python_tool_direct_does_not_dispatch(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_python_tool_direct_does_not_dispatch(repo: Repo) -> None:
     """With a Makefile present the python tool still runs pytest."""
     make_repo(repo)
     python_repo(repo)
-    r = run_tool(monkeypatch, repo, "agent-test-python")
-    assert r.returncode == 0, r.stdout
+    r = run_tool(repo, "agent-test-python")
+    assert not r.returncode, r.stdout
     assert repo.calls("make") == []
     assert len(repo.calls("pytest")) == 1
 
 
-def test_python_tool_direct_test_failure_exit_1(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_python_tool_direct_test_failure_exit_1(repo: Repo) -> None:
+    """The python tool run directly fails with exit 1."""
     python_repo(repo)
-    r = run_tool(monkeypatch, repo, "agent-test-python", STUB_PYTEST_EXIT="1")
+    r = run_tool(repo, "agent-test-python", STUB_PYTEST_EXIT="1")
     assert r.returncode == 1
 
 
 # -- git+ssh rewrite: make and python only ---------------------------------
 
 @pytest.mark.parametrize("via", [None, "direct"])
-def test_python_tool_rewrites_git_ssh(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch, via: Optional[str]
-) -> None:
+def test_python_tool_rewrites_git_ssh(repo: Repo, via: Optional[str]) -> None:
+    """The python tool rewrites git+ssh, directly or dispatched."""
     python_repo(repo)
     (repo.root / "repos/foo").mkdir(parents=True)
     path = repo.write("requirements.txt", SSH_REQ)
     tool = "agent-test-python" if via else None
-    r = run_tool(monkeypatch, repo, tool, STUB_SEEN="requirements.txt")
-    assert r.returncode == 0, r.stdout
+    r = run_tool(repo, tool, STUB_SEEN="requirements.txt")
+    assert not r.returncode, r.stdout
     assert "git+ssh" not in seen(repo, "requirements.txt")
     assert path.read_text() == SSH_REQ
 
 
-def test_make_tool_direct_rewrites_git_ssh(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_make_tool_direct_rewrites_git_ssh(repo: Repo) -> None:
+    """The make tool rewrites git+ssh in the Makefile."""
     (repo.root / "repos/dep").mkdir(parents=True)
     repo.write("Makefile", "test:\n\tpip install git+ssh://git@h/g/dep.git\n")
-    r = run_tool(monkeypatch, repo, "agent-test-make",
+    r = run_tool(repo, "agent-test-make",
                  STUB_SEEN="Makefile")
-    assert r.returncode == 0, r.stdout
+    assert not r.returncode, r.stdout
     assert "git+ssh" not in seen(repo, "Makefile")
 
 
-def test_python_tool_direct_missing_clone_exit_2(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_python_tool_direct_missing_clone_exit_2(repo: Repo) -> None:
+    """A missing clone is exit 2 for the python tool."""
     python_repo(repo)
     repo.write("requirements.txt", SSH_REQ)
-    r = run_tool(monkeypatch, repo, "agent-test-python")
+    r = run_tool(repo, "agent-test-python")
     assert r.returncode == 2
 
 
@@ -203,9 +188,10 @@ def test_override_package_file_alone_is_not_a_python_project(
 
 
 def test_override_requirements_alone_selects_python(repo: Repo) -> None:
+    """An override requirements.txt alone selects Python."""
     (repo.root / "tests").mkdir(exist_ok=True)
     repo.write(".claude-data/test/requirements.txt", "pytest\n")
-    assert repo.run().returncode == 0
+    assert not repo.run().returncode
     assert len(repo.calls("pytest")) == 1
 
 
@@ -224,5 +210,5 @@ def test_dispatcher_sets_up_run_before_picking_tool(
         "f\"{(d / '.gitignore').exists()} {(d / 'var/log').is_dir()}\")\n")
     make_repo(repo)
     repo.script = disp / "agent-test"
-    assert repo.run().returncode == 0
+    assert not repo.run().returncode
     assert seen_file.read_text() == "True True"
