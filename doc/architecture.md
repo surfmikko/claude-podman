@@ -28,25 +28,9 @@ MCP bearer token off the host disk.
 
 ## Brain mounts
 
-Specified in `issue/brain.md`. `claude_podman/brain.py` reads
-`~/scratch/brain/brain.yaml` and, for the project's set (or
-`--brain <set>`; a bare `--brain` mounts every lobe), returns `-v` specs: the brain repo's `.git`,
-`brain.yaml` and `index.md` read-only, `local/`, and `remote/<name>` for each lobe
-the set names, all under `/brain`. No set means no mount. They are
-plain bind mounts of the clones: no copying, indexing or git at
-start-up, so cost does not grow with the brain. Lobes must be real
-directories, and a project that contains or lies inside the brain is
-refused. The container's git config trusts `/brain` (`safe.directory`).
-Clone, fetch and push are host operations (`brain` and `lobe`,
-`claude_podman/brain_cli.py`); the container has no remotes or
-credentials. Those commands rewrite a repo's `.git/config` from a
-whitelist plus the `brain.yaml` URL before each operation, since the
-agent can edit it, and run git with hooks off.
-
-Only a session with brain mounts gets the `brain` skill and the
-`brain-curator` agent (`brain-skill.md`, `brain-curator.md`), so other
-sessions carry none of their descriptions in context. The always-loaded
-sandbox rules have a short "The brain" section.
+With a brain, `claude_podman/brain.py` bind-mounts the selected lobes
+under `/brain` and the session gets the `brain` skill and the
+`brain-curator` agent. See `doc/brain.md`.
 
 ## Host `venv/`
 

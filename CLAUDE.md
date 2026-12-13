@@ -33,6 +33,9 @@ Read the relevant doc before working in its area.
 - `doc/architecture.md`: lifecycle, auth, session directory, image
   files (`rootfs/`), images and image types, and the MCP server. Read
   before changing those.
+- `doc/brain.md`: the shared brain: layout, `/brain` mounts, trust
+  boundaries, the `brain` and `lobe` commands. Read before changing
+  them.
 - `doc/agent-test.md`: the `agent-test` harness: modes, exit codes,
   overrides, coverage. Read before running or changing tests.
 - `doc/agent-lint.md`: the `agent-lint` tool and its rules.
