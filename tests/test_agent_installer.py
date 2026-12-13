@@ -1,4 +1,5 @@
-"""The agent-test-python installer run as a subprocess in a temp repo.
+"""The agent-lint-python and agent-test-python installers, each run as a
+subprocess in a temp repo.
 
 The script runs through a launcher that sets `sys.executable` to a stub
 base Python (as in test_agent_test.py). The stub creates a stub venv
@@ -13,11 +14,20 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = (
-    Path(__file__).resolve().parent.parent
-    / "claude_podman/rootfs/opt/installer/agent-test-python"
-)
-PACKAGES = ["coverage", "pytest-reportlog"]
+INSTALLERS = {
+    "agent-lint-python": (
+        ["pyflakes", "pylint", "radon", "bandit", "vulture",
+         "code-quality-analyzer"],
+        "radon",
+        "PyFlakes\nPylint\nRadon\nBandit\nVulture\n"
+        "Code_Quality.Analyzer\n",
+    ),
+    "agent-test-python": (
+        ["coverage", "pytest-reportlog"],
+        "coverage",
+        "Coverage\nPytest_ReportLog\n",
+    ),
+}
 
 # `install ...` records packages; list/freeze/show answer from them.
 PIP = r"""#!/bin/sh
@@ -64,7 +74,12 @@ LAUNCHER = (
 
 
 class Repo:
-    def __init__(self, root: Path, tmp: Path) -> None:
+    def __init__(self, root: Path, tmp: Path, name: str) -> None:
+        self.script = (
+            Path(__file__).resolve().parent.parent
+            / "claude_podman/rootfs/opt/installer" / name
+        )
+        self.packages, self.dropped, self.mixed_case = INSTALLERS[name]
         self.root = root
         self.log = tmp / "stub.log"
         self.db = tmp / "stub.db"
@@ -88,7 +103,7 @@ class Repo:
             **env,
         }
         return subprocess.run(
-            [sys.executable, "-c", LAUNCHER, str(self.base), str(SCRIPT)],
+            [sys.executable, "-c", LAUNCHER, str(self.base), str(self.script)],
             cwd=self.root,
             env=full,
             capture_output=True,
@@ -109,17 +124,17 @@ class Repo:
         return set(text.split())
 
 
-@pytest.fixture(name="repo")
-def repo_fixture(tmp_path: Path) -> Repo:
+@pytest.fixture(name="repo", params=list(INSTALLERS))
+def repo_fixture(request: pytest.FixtureRequest, tmp_path: Path) -> Repo:
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
-    return Repo(root, tmp_path)
+    return Repo(root, tmp_path, request.param)
 
 
-def test_installer_script_exists_and_is_executable() -> None:
-    assert SCRIPT.is_file()
-    assert os.access(SCRIPT, os.X_OK)
+def test_installer_script_exists_and_is_executable(repo: Repo) -> None:
+    assert repo.script.is_file()
+    assert os.access(repo.script, os.X_OK)
 
 
 def test_first_run_succeeds(repo: Repo) -> None:
@@ -135,7 +150,7 @@ def test_creates_shared_venv_with_base_python(repo: Repo) -> None:
 
 def test_installs_the_full_package_list(repo: Repo) -> None:
     repo.run()
-    assert repo.installed() == set(PACKAGES)
+    assert repo.installed() == set(repo.packages)
 
 
 def test_installs_into_the_venv_not_the_base_python(repo: Repo) -> None:
@@ -172,13 +187,13 @@ def test_existing_venv_is_not_recreated(repo: Repo) -> None:
 def test_missing_package_is_installed_again(repo: Repo) -> None:
     repo.run()
     repo.db.write_text(
-        "\n".join(p for p in PACKAGES if p != "coverage") + "\n"
+        "\n".join(p for p in repo.packages if p != repo.dropped) + "\n"
     )
     before = len(repo.installs())
     result = repo.run()
     assert result.returncode == 0, result.stderr
     assert len(repo.installs()) > before
-    assert "coverage" in repo.installed()
+    assert repo.dropped in repo.installed()
 
 
 def test_host_venv_is_never_touched(repo: Repo) -> None:
@@ -213,13 +228,13 @@ def test_venv_dir_without_python_is_recreated(repo: Repo) -> None:
     assert result.returncode == 0, result.stderr
     assert f"base-python -m venv {repo.venv}" in repo.calls()
     assert (repo.venv / "bin/python").exists()
-    assert repo.installed() == set(PACKAGES)
+    assert repo.installed() == set(repo.packages)
 
 
 def test_package_names_are_normalised_when_checking(repo: Repo) -> None:
     repo.run()
     # pip may report the same distributions with other case/separators.
-    repo.db.write_text("Coverage\nPytest_ReportLog\n")
+    repo.db.write_text(repo.mixed_case)
     before = len(repo.installs())
     result = repo.run()
     assert result.returncode == 0, result.stderr
