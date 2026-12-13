@@ -1,16 +1,18 @@
 # Brain follow-ups
 
 What: follow-ups to `issue/brain.md` stage 1: lint cleanliness of the
-brain tests, making the agent aware of the brain, and a faster test run.
+brain tests, making the agent aware of the brain, a faster test run, and
+the brain architecture doc.
 
 Scope: `tests/test_brain.py`, `tests/test_brain_cli.py`, `tests/conftest.py`
 (task 1); `claude_podman/sandbox-rules.md`, `claude_podman/brain-skill.md`
 (task 2); the slow test files, mainly `tests/test_agent_*.py` (task 3).
-No behavior change in `claude_podman/*.py`.
+`doc/brain.md`, `doc/architecture.md`, `CLAUDE.md` (task 4). No behavior
+change in `claude_podman/*.py`.
 
 ## Tasks
 
-- [ ] 1. Fix every `agent-lint` finding in the files this work added or
+- [x] 1. Fix every `agent-lint` finding in the files this work added or
   changed: `tests/test_brain.py`, `tests/test_brain_cli.py` and the
   brain parts of `tests/conftest.py` (docstrings, unused fixture
   arguments, fixture-name shadowing, protected access, toplevel
@@ -18,7 +20,7 @@ No behavior change in `claude_podman/*.py`.
   keep their meaning.
   Done when: `agent-lint` reports nothing for those files and
   `agent-test --full` passes.
-- [ ] 2. Tell the agent what the brain is and when to search it. The
+- [x] 2. Tell the agent what the brain is and when to search it. The
   always-loaded `sandbox-rules.md` section "The brain" gets two or three
   sentences: the brain is the user's general, curated knowledge store,
   Markdown lobes in git, not tied to this project (conventions,
@@ -32,7 +34,7 @@ No behavior change in `claude_podman/*.py`.
   Done when: both files say what the brain is and when to search it,
   without duplicating the full lookup procedure, and `agent-test --full`
   passes.
-- [ ] 3. Make `agent-test --full` much faster; it takes about 4 minutes
+- [x] 3. Make `agent-test --full` much faster; it takes about 4 minutes
   and has hit the 5 minute limit. The user approves refactoring the
   tests for this (`doc/agent-test.md` otherwise reserves that to the
   user); the limit stays as is. About 340 of 488 tests are the
@@ -48,3 +50,24 @@ No behavior change in `claude_podman/*.py`.
   behavior of the harness and the CLI unchanged.
   Done when: `agent-test --full` passes in under 2 minutes of its own
   runtime, the same tests still run, and coverage does not drop.
+- [x] 4. Write `doc/brain.md`: the architecture of the brain as
+  implemented. High level, no task lists. Cover: what the brain is (a
+  general, curated knowledge store, not tied to a project: lobes of
+  Markdown in git, `local/` committed with the brain repo, `remote/<name>`
+  lobes as repos of their own, self-documenting through `index.md`,
+  `log.md` and `lobe.yaml`); the host layout and `brain.yaml`
+  (`origin`, `remote`, `sets`, `projects`; rank order); the session
+  mounts and why start-up costs nothing (`claude_podman/brain.py`,
+  `--brain [SET]`); the trust boundaries (no remotes or credentials in
+  the sandbox, the agent may edit and commit locally, `brain` and
+  `lobe` do all clone, fetch and push, `.git/config` rewritten from a
+  whitelist, hooks off, URL from `brain.yaml`, read-only
+  `brain.yaml` and `index.md`, what the agent can still read); the
+  `brain` and `lobe` commands (`claude_podman/brain_cli.py`); what the
+  agent gets in a session (skill, curator agent, sandbox rules); and
+  what is not built yet, pointing at `issue/brain.md`. Replace the
+  "Brain mounts" section in `doc/architecture.md` with a short pointer to
+  `doc/brain.md`, and add `doc/brain.md` to the docs list in `CLAUDE.md`.
+  Done when: the doc matches the code (check against `brain.py`,
+  `brain_cli.py`, `cli.py`), has no duplicate of the full
+  specification, and the pointers exist.
