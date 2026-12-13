@@ -203,6 +203,10 @@ def _build(image_type: str, no_cache: bool = False) -> None:
         cmd.append("--no-cache")
     cmd.append(str(_PKG_DIR))
     subprocess.run(cmd, check=True)
+    # The multi-stage git build leaves a large dangling image behind.
+    subprocess.run(
+        ["podman", "image", "prune", "-f"], capture_output=True, check=False
+    )
 
 
 def _free_port() -> int:
@@ -244,6 +248,68 @@ def _cleanup_session(session_id: str):
         subprocess.run(
             ["podman", "rmi", "-f", *ids], capture_output=True
         )
+
+
+def _stale_sessions() -> set[str]:
+    """Session IDs with leftover containers or images and no live session.
+
+    A live session always has its `claude-<id>` container (removed in
+    `_run`'s finally); a killed CLI never got to clean up.
+    """
+    ids: set[str] = set()
+    r = subprocess.run(
+        [
+            "podman", "ps", "-a", "--filter", f"label={SESSION_LABEL_KEY}",
+            "--format", f'{{{{index .Labels "{SESSION_LABEL_KEY}"}}}}',
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    ids.update(r.stdout.split())
+    r = subprocess.run(
+        [
+            "podman", "images",
+            "--filter", f"reference={SESSION_IMAGE_PREFIX}*",
+            "--format", "{{.Repository}}",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    ids.update(
+        repo.rsplit("/", 1)[-1].removeprefix(SESSION_IMAGE_PREFIX)
+        for repo in r.stdout.split()
+    )
+    return {
+        i for i in ids
+        if subprocess.run(
+            ["podman", "container", "exists", f"claude-{i}"],
+            capture_output=True, check=False,
+        ).returncode
+    }
+
+
+def _reclaim_machine() -> None:
+    """Return freed space to the host: the VM disk is a sparse file."""
+    r = subprocess.run(
+        ["podman", "machine", "list", "--format", "json"],
+        capture_output=True, text=True, check=False,
+    )
+    if r.returncode or not r.stdout.strip() or r.stdout.strip() == "[]":
+        return  # Linux without a machine: freed space is already free
+    subprocess.run(
+        ["podman", "machine", "ssh", "sudo", "fstrim", "-a"],
+        capture_output=True, check=False,
+    )
+
+
+def _sweep_stale() -> None:
+    stale = _stale_sessions()
+    for session_id in stale:
+        _cleanup_session(session_id)
+    if stale:
+        print(
+            f"Removed leftovers of {len(stale)} dead session(s).",
+            flush=True,
+        )
+    _reclaim_machine()
 
 
 def _start_mcp_server(
@@ -298,6 +364,15 @@ def _claude_config(
     return json.dumps(config, indent=2)
 
 
+# Subagent task output and scratch files pile up in the container's
+# writable layer (the machine disk). Only container-local /tmp is
+# touched, never /project. Old files only: a running subagent's
+# output must survive.
+_CLEAN_TMP = (
+    "find /tmp/claude-* -type f -mmin +120 -delete 2>/dev/null; true"
+)
+
+
 def _settings() -> str:
     settings = {
         "theme": "dark",
@@ -320,6 +395,10 @@ def _settings() -> str:
         "remoteControlAtStartup": False,
         "crossSessionInbound": "accept",
         "attribution": {"commit": "", "pr": ""},
+        "hooks": {
+            event: [{"hooks": [{"type": "command", "command": _CLEAN_TMP}]}]
+            for event in ("SubagentStop", "Stop")
+        },
     }
     return json.dumps(settings, indent=2)
 
@@ -672,6 +751,7 @@ def main():
         sys.exit(f"error: {project_dir} is not a directory")
 
     _ensure_podman(args.memory)
+    _sweep_stale()
 
     image_type = args.type
     image = _image_name(image_type)

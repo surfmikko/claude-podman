@@ -199,3 +199,49 @@ def test_machine_init_default_memory(main_, fake_podman, monkeypatch):
     main_()
     (init,) = fake_podman.podman_calls("machine", "init")
     assert init.args[-2:] == ["--memory", "8192"]
+
+
+
+def test_sweep_removes_dead_sessions_only(main_, fake_podman):
+    fake_podman.on(["podman", "ps"], stdout="dead\nlive\n")
+    fake_podman.on(
+        ["podman", "images"],
+        stdout="localhost/claude-podman-session-dead\n",
+    )
+    fake_podman.on(["podman", "container", "exists", "claude-live"])
+    fake_podman.on(
+        ["podman", "container", "exists", "claude-dead"], returncode=1
+    )
+    assert cli._stale_sessions() == {"dead"}
+    cli._sweep_stale()
+    removed = [
+        c.args for c in fake_podman.podman_calls("rm", "-f")
+        if any("label=" in a and "dead" in a for a in c.args)
+    ]
+    assert removed
+    assert not any(
+        "live" in a
+        for c in fake_podman.podman_calls("rm", "-f")
+        for a in c.args
+        if "label=" in a
+    )
+
+
+def test_reclaim_trims_machine_only_when_present(fake_podman):
+    cli._reclaim_machine()
+    assert not fake_podman.podman_calls("machine", "ssh")
+    fake_podman.on(
+        ["podman", "machine", "list"], stdout='[{"Name": "m"}]'
+    )
+    cli._reclaim_machine()
+    (c,) = fake_podman.podman_calls("machine", "ssh")
+    assert "fstrim" in c.args
+
+
+def test_settings_clean_container_tmp_only():
+    hooks = json.loads(cli._settings())["hooks"]
+    assert set(hooks) == {"SubagentStop", "Stop"}
+    cmd = hooks["Stop"][0]["hooks"][0]["command"]
+    assert "/tmp/claude-" in cmd
+    assert "/project" not in cmd
+    assert cmd.startswith("find /tmp/claude-* ")

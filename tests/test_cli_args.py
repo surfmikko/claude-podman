@@ -13,6 +13,7 @@ def run_main(monkeypatch, tmp_path, home):
     token.write_text("tok")
 
     monkeypatch.setattr(cli, "_ensure_podman", log["ensure"].append)
+    monkeypatch.setattr(cli, "_sweep_stale", lambda: None)
     monkeypatch.setattr(cli, "_image_exists", lambda t: True)
     monkeypatch.setattr(
         cli, "_build", lambda t, no_cache=False: log["build"].append(
