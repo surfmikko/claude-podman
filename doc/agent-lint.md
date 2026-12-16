@@ -92,7 +92,8 @@ deletes it (and both stamps).
   `_`-prefixed names, so an unused public function is not caught.
 - code-quality-analyzer (PyExamine 0.2.3) only has a csv report: the
   `--full` file set is copied to a temp dir under `.claude-data/var/cache/` and
-  analyzed in one run with default thresholds; each csv row is a
+  analyzed in one run with default thresholds, with `var/cache/` as the
+  working directory (the tool writes `code_analysis.log` to its cwd); each csv row is a
   finding (code = smell name, severity ignored). It exits 0 even for
   unparseable files, so only a non-zero exit, timeout or missing csv is
   exit 2.

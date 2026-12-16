@@ -33,6 +33,7 @@ dir=$1; out=""
 while [ $# -gt 0 ]; do [ "$1" = "--output" ] && out=$2; shift; done
 echo "DIR $dir" >> "$STUB_LOG"
 echo "OUT $out" >> "$STUB_LOG"
+echo "CWD $(pwd -P)" >> "$STUB_LOG"
 (cd "$dir" && find . -type f | sort | sed 's/^/FILE /') >> "$STUB_LOG"
 [ -z "$CQA_STDERR" ] || printf '%s\n' "$CQA_STDERR" >&2
 [ -z "$CQA_SLEEP" ] || sleep "$CQA_SLEEP"
@@ -90,6 +91,14 @@ def row(name="Long Method", desc="too long", file="./a.py", line="3",
     """One csv data row; `cols` may set the severity (`sev`) and `typ`."""
     return (cols.get("typ", "Code"), name, desc, file, "mod.func", line,
             cols.get("sev", "High"))
+
+
+def test_tool_runs_outside_the_repo_root(cqa):
+    """The tool writes code_analysis.log to its cwd: not the repo root."""
+    cqa.write("a.py")
+    findings(cqa.run("a.py", "--full", CQA_CSV=csv_text()))
+    cwd = Path(cqa_lines(cqa, "CWD")[0])
+    assert cwd == (cqa.root / ".claude-data" / "var" / "cache").resolve()
 
 
 # -- mode ------------------------------------------------------------------

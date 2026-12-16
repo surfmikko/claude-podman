@@ -228,7 +228,9 @@ def check_cqa(files):
     out = work.with_suffix(".csv")
     try:
         copy_files(files, work)
-        CTX.run([str(VENV / "bin" / "analyze_code_quality"), str(work),
+        # the tool writes code_analysis.log to its cwd: keep it out of the repo
+        CTX.run(["env", f"--chdir={cache}",
+                 str(VENV / "bin" / "analyze_code_quality"), str(work),
                  "--output", str(out)], fail=2, stderr_log=stderr_log())
         if not out.is_file():
             CTX.die(2, "analyze_code_quality wrote no csv")
