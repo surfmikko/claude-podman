@@ -80,8 +80,12 @@ Renamed or moved test files show as delete plus add: compare their
 contents, not just the changed lines.
 
 A diff that mixes refactoring and behavior change is itself a
-finding (separate commits), including non-test code: unrelated
-renames, reformatting and cleanup inside a functional change.
+finding (separate commits; see the sandbox rules, "Commits:
+functional vs non-functional"), including non-test code: unrelated
+renames, reformatting and cleanup inside a functional change. Check
+each commit alone when reviewing a range: a commit described as a
+rename, move or reformat that changes an assertion or behavior is a
+finding too.
 
 ## Working style
 

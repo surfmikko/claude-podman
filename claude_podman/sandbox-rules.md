@@ -92,6 +92,39 @@ to be global on the host, install it with MacPorts (`port install
 
 # Both
 
+## Commits: functional vs non-functional
+
+A commit is either functional or non-functional, never both.
+
+- **Functional**: changes what the program does for a user or caller:
+  features, bug fixes, changed output, new options, changed errors.
+  Its tests are added or changed, and the matching `doc/` edit and
+  version bump go in the same commit.
+- **Non-functional (refactor)**: changes how the code looks or is
+  organized, not what it does: formatting, renames, moves, extracting
+  or inlining a function, dead-code removal, lint-only fixes, comment
+  edits, type-hint additions. Existing tests pass unchanged (only
+  mechanical edits like a renamed symbol or moved import); no new
+  tests, no version bump.
+
+Test: would a test need to be added or an assertion changed? Then it
+is functional. If the only honest test is "everything still passes
+unchanged", it is non-functional. A change that fails both readings
+(e.g. a "cleanup" that alters an edge case) is functional.
+
+Rules:
+
+- Don't tidy code while changing behavior: no drive-by renames,
+  reformatting or cleanup inside a functional commit, even in the same
+  function. Note it as a follow-up instead.
+- If a functional change needs preparatory refactoring, commit the
+  refactor first, then the functional change on top.
+- Before every commit read `git diff --staged` and check it is one
+  type. If it mixes them, unstage and split (`git add -p`); never
+  commit the mix and promise to split later.
+- Say plainly in the subject what the commit does (e.g. "Rename X to
+  Y", "Reformat Z"); no type prefix needed.
+
 ## Docs and issues
 
 `<repo>/doc/` is the documentation: specs, design, decisions, how

@@ -20,12 +20,12 @@ when the user asks for the fixes: it has no `What`/`Scope`/`Behavior`/
 - Follow the project's own conventions (its `CLAUDE.md`, surrounding
   code).
 - No error handling, config, or generality the task didn't ask for.
-- A task is functional or refactoring (renames, moves, reformatting,
-  cleanup), never both, and one commit. Don't tidy surrounding code
-  while changing behavior; refactoring leaves existing tests unchanged
-  (only mechanical edits like renames). If a task mixes both, or a
-  functional change needs preparatory refactoring, stop and report it
-  so `tasks` can split it.
+- A task is functional or refactoring, never both, and one commit
+  (see the sandbox rules, "Commits: functional vs non-functional", for
+  the definition and the test). Don't tidy surrounding code while
+  changing behavior. If a task mixes both, or a functional change
+  needs preparatory refactoring, stop and report it so `tasks` can
+  split it. Before committing, check `git diff --staged` is one type.
 - Write the tests your task needs (from its `Done when:` and the
   `Behavior`). For a bug fix, first
   write a test that fails for the right reason, then fix.

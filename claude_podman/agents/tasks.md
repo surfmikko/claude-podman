@@ -38,9 +38,11 @@ Marks (`[ ]`, `[x]`, `[~]`) as in the sandbox rules; you only write
 - Each task independently reviewable and testable; split further if
   it touches unrelated parts of the codebase.
 - Functional change and refactoring (renames, moves, reformatting,
-  cleanup) are different task types: never mix them in one task. Tag
+  cleanup) are different task types: never mix them in one task (see
+  the sandbox rules, "Commits: functional vs non-functional"). Tag
   refactoring tasks `(refactor)`; they must not change behavior or
-  existing tests. Functional tasks are narrow but may run deep (a new
+  existing tests. If a task would need a new or changed assertion, it
+  is functional, not a refactor. Functional tasks are narrow but may run deep (a new
   field from UI to DB); refactors are wide and shallow (reformat,
   rename across modules). Keep a deep functional task whole if it fits
   one dispatch; otherwise split by sub-behavior, not by layer. Put a
